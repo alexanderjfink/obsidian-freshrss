@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-freshrss",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"description": "Bridge FreshRSS starred articles into Obsidian notes via template variables",
 	"main": "main.js",
 	"scripts": {
@@ -8,7 +8,12 @@
 		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
 		"version": "node version-bump.mjs && git add manifest.json versions.json"
 	},
-	"keywords": ["obsidian", "freshrss", "rss", "capy-reader"],
+	"keywords": [
+		"obsidian",
+		"freshrss",
+		"rss",
+		"capy-reader"
+	],
 	"author": "Alexander J. Fink",
 	"license": "MIT",
 	"devDependencies": {
