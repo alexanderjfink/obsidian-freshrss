@@ -76,13 +76,8 @@ export default class FreshRSSPlugin extends Plugin {
 			id: "test-connection",
 			name: "Test FreshRSS connection",
 			callback: async () => {
-				const ok = await this.getClient().testConnection();
-				new Notice(
-					ok
-						? "FreshRSS connection OK"
-						: "FreshRSS connection failed — check URL, username, and API password",
-					5000
-				);
+				const result = await this.getClient().testConnection();
+				new Notice(result, 8000);
 			},
 		});
 
@@ -110,11 +105,13 @@ export default class FreshRSSPlugin extends Plugin {
 	async loadSettings() {
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
 		this.templateEngine = new TemplateEngine(this.settings.articleTemplate);
+		this.client = null; // force re-login with any changed credentials
 	}
 
 	async saveSettings() {
 		await this.saveData(this.settings);
 		this.templateEngine = new TemplateEngine(this.settings.articleTemplate);
+		this.client = null; // force re-login with any changed credentials
 	}
 
 	private getClient(): FreshRSSClient {
@@ -126,6 +123,12 @@ export default class FreshRSSPlugin extends Plugin {
 			);
 		}
 		return this.client;
+	}
+
+	/** Shared connection test used by both the command palette and the settings button. */
+	async testConnection(): Promise<string> {
+		this.client = null; // always test with freshly typed credentials
+		return this.getClient().testConnection();
 	}
 
 	private async fetchArticles(filter: ArticleFilter): Promise<FreshRSSArticle[]> {

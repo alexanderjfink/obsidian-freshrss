@@ -67,7 +67,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 					})
 			);
 
-		new Setting(containerEl)
+		const passwordSetting = new Setting(containerEl)
 			.setName("API password")
 			.setDesc(
 				"The API password from Settings -> API in FreshRSS (not your web login password)"
@@ -82,6 +82,29 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 						await this.plugin.saveSettings();
 					});
 			});
+
+		const statusEl = containerEl.createEl("p", {
+			text: "",
+			attr: { style: "min-height: 1.2em; margin: 0.5em 0;" },
+		});
+
+		passwordSetting.addExtraButton((button) => {
+			button
+				.setIcon("sync-small")
+				.setTooltip("Test connection")
+				.onClick(async () => {
+					button.setDisabled(true);
+					statusEl.setText("Testing connection…");
+					try {
+						const result = await this.plugin.testConnection();
+						statusEl.setText(result);
+					} catch (error) {
+						statusEl.setText(`✗ ${error?.message || "Unknown error"}`);
+					} finally {
+						button.setDisabled(false);
+					}
+				});
+		});
 
 		new Setting(containerEl)
 			.setName("Article limit")
