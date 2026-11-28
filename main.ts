@@ -13,13 +13,19 @@ import {
 	FreshRSSSettingTab,
 } from "./settings";
 
+interface SeenState {
+	seenIds: Record<string, number>; // hex id -> epoch ms when first pulled
+}
+
 export default class FreshRSSPlugin extends Plugin {
 	settings: FreshRSSPluginSettings;
 	private client: FreshRSSClient | null = null;
 	private templateEngine: TemplateEngine;
+	private seen: SeenState = { seenIds: {} };
 
 	async onload() {
 		await this.loadSettings();
+		await this.loadSeenState();
 		this.templateEngine = new TemplateEngine(this.settings.articleTemplate);
 
 		this.addSettingTab(new FreshRSSSettingTab(this.app, this));
@@ -33,34 +39,18 @@ export default class FreshRSSPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "insert-starred-yesterday",
-			name: "Insert articles starred yesterday",
+			id: "insert-starred-new",
+			name: "Insert newly starred articles (since last pull)",
 			editorCallback: (editor: Editor, view: MarkdownView) => {
-				this.insertArticles(editor, "starred-yesterday");
+				this.insertArticles(editor, "starred-new");
 			},
 		});
 
 		this.addCommand({
-			id: "insert-starred-today",
-			name: "Insert articles starred today",
+			id: "insert-starred-backlog",
+			name: "Insert starred backlog (already pulled before)",
 			editorCallback: (editor: Editor, view: MarkdownView) => {
-				this.insertArticles(editor, "starred-today");
-			},
-		});
-
-		this.addCommand({
-			id: "insert-starred-week",
-			name: "Insert articles starred in the last week",
-			editorCallback: (editor: Editor, view: MarkdownView) => {
-				this.insertArticles(editor, "starred-week");
-			},
-		});
-
-		this.addCommand({
-			id: "insert-starred-month",
-			name: "Insert articles starred in the last month",
-			editorCallback: (editor: Editor, view: MarkdownView) => {
-				this.insertArticles(editor, "starred-month");
+				this.insertArticles(editor, "starred-backlog");
 			},
 		});
 
@@ -76,7 +66,7 @@ export default class FreshRSSPlugin extends Plugin {
 			id: "test-connection",
 			name: "Test FreshRSS connection",
 			callback: async () => {
-				const result = await this.getClient().testConnection();
+				const result = await this.testConnection();
 				new Notice(result, 8000);
 			},
 		});
@@ -105,14 +95,42 @@ export default class FreshRSSPlugin extends Plugin {
 	async loadSettings() {
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
 		this.templateEngine = new TemplateEngine(this.settings.articleTemplate);
-		this.client = null; // force re-login with any changed credentials
+		this.client = null;
 	}
 
 	async saveSettings() {
 		await this.saveData(this.settings);
 		this.templateEngine = new TemplateEngine(this.settings.articleTemplate);
-		this.client = null; // force re-login with any changed credentials
+		this.client = null;
 	}
+
+	// ---- seen-state persistence (which stars have been pulled before) ----
+
+	private async loadSeenState() {
+		try {
+			const adapter = this.app.vault.adapter;
+			const path = `${this.manifest.dir}/seen-ids.json`;
+			if (await adapter.exists(path)) {
+				const raw = JSON.parse(await adapter.read(path));
+				this.seen = { seenIds: raw.seenIds || {} };
+			}
+		} catch (error) {
+			console.warn("FreshRSS plugin: could not load seen-ids.json, starting fresh");
+			this.seen = { seenIds: {} };
+		}
+	}
+
+	private async saveSeenState() {
+		try {
+			const adapter = this.app.vault.adapter;
+			const path = `${this.manifest.dir}/seen-ids.json`;
+			await adapter.write(path, JSON.stringify(this.seen));
+		} catch (error) {
+			console.error("FreshRSS plugin: could not save seen-ids.json", error);
+		}
+	}
+
+	// --------------------------------------------------------------------
 
 	private getClient(): FreshRSSClient {
 		if (!this.client) {
@@ -131,39 +149,62 @@ export default class FreshRSSPlugin extends Plugin {
 		return this.getClient().testConnection();
 	}
 
+	/**
+	 * Fetch articles for a filter. For "starred-new", also marks the fetched
+	 * IDs as seen (so they won't show up as "new" again) and optionally
+	 * removes the star from FreshRSS (unstar-after-pull).
+	 */
 	private async fetchArticles(filter: ArticleFilter): Promise<FreshRSSArticle[]> {
 		const client = this.getClient();
 		const limit = Math.min(this.settings.articleLimit, 1000);
 
+		let articles: FreshRSSArticle[];
+
 		switch (filter) {
-			case "starred": {
+			case "starred":
+				articles = await client.getStarred(limit);
+				break;
+			case "starred-new": {
 				const starred = await client.getStarred(limit);
-				return starred.sort((a, b) => b.starredAt - a.starredAt);
+				const before = { ...this.seen.seenIds };
+				articles = starred.filter((a) => !(a.id in before));
+				break;
 			}
-			case "starred-today": {
-				const all = await client.getStarred(limit);
-				return this.templateEngine.filterStarredToday(all);
+			case "starred-backlog": {
+				const starred = await client.getStarred(limit);
+				articles = starred.filter((a) => a.id in this.seen.seenIds);
+				break;
 			}
-			case "starred-yesterday": {
-				// Pull extra headroom: stars older than yesterday are irrelevant,
-				// but we need enough items to cover a busy day.
-				const all = await client.getStarred(limit);
-				return this.templateEngine.filterStarredYesterday(all);
-			}
-			case "starred-week": {
-				const all = await client.getStarred(limit);
-				return this.templateEngine.filterByStarDays(all, 7);
-			}
-			case "starred-month": {
-				const all = await client.getStarred(limit);
-				return this.templateEngine.filterByStarDays(all, 30);
-			}
-			case "unread": {
-				return client.getReadingList(limit, { unreadOnly: true });
-			}
+			case "unread":
+				articles = await client.getUnread(limit);
+				break;
 			default:
 				throw new Error(`Unknown filter: ${filter}`);
 		}
+
+		// Mark as seen whenever we pull (new or backlog), so the "new" set
+		// tracks "starred since last successful pull".
+		if (filter === "starred" || filter === "starred-new") {
+			for (const a of articles) {
+				if (!(a.id in this.seen.seenIds)) {
+					this.seen.seenIds[a.id] = Date.now();
+				}
+			}
+			await this.saveSeenState();
+		}
+
+		// Optional: consume the star once pulled
+		if (
+			this.settings.unstarAfterPull &&
+			(filter === "starred" || filter === "starred-new") &&
+			articles.length > 0
+		) {
+			for (const a of articles) {
+				await client.removeStar(a.id);
+			}
+		}
+
+		return articles;
 	}
 
 	private async insertArticles(editor: Editor, filter: ArticleFilter) {
@@ -171,7 +212,9 @@ export default class FreshRSSPlugin extends Plugin {
 			const articles = await this.fetchArticles(filter);
 			const formatted = this.templateEngine.formatArticles(articles);
 			editor.replaceSelection(formatted + "\n");
-			new Notice(`Inserted ${articles.length} article(s) from FreshRSS`);
+			new Notice(
+				`Inserted ${articles.length} article(s) from FreshRSS (${filter})`
+			);
 		} catch (error) {
 			const message = error?.message || "Unknown error";
 			const errorMessage = `<!-- FreshRSS error: ${message} -->`;
@@ -205,10 +248,7 @@ export default class FreshRSSPlugin extends Plugin {
 		}
 	}
 
-	/**
-	 * Process a file's content for template variables (callable externally,
-	 * e.g. from Templater or a hotkey command wrapper).
-	 */
+	/** Process a file for template variables (usable from Templater or other wrappers). */
 	async processFile(file: TFile): Promise<void> {
 		try {
 			const content = await this.app.vault.read(file);
@@ -220,7 +260,7 @@ export default class FreshRSSPlugin extends Plugin {
 				await this.app.vault.modify(file, newContent);
 				new Notice("Processed FreshRSS template variable(s)");
 			}
-		} catch (error) {
+		}catch (error) {
 			console.error("FreshRSS file processing error:", error);
 			new Notice(`FreshRSS error: ${error?.message || "Unknown error"}`, 5000);
 		}

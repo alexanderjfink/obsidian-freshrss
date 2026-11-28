@@ -7,13 +7,15 @@ Companion to [obsidian-ttrss](https://github.com/alexanderjfink/obsidian-ttrss),
 ## Features
 
 - `{{freshrss:starred}}` — everything currently starred
-- `{{freshrss:starred-yesterday}}` — articles starred yesterday (the daily "actually read" log)
-- `{{freshrss:starred-today}}` — articles starred today
-- `{{freshrss:starred-week}}` — articles starred in the last 7 days
-- `{{freshrss:starred-month}}` — articles starred in the last 30 days
+- `{{freshrss:starred-new}}` — starred since the last pull (the daily "actually read" log)
+- `{{freshrss:starred-backlog}}` — starred articles already pulled before
 - `{{freshrss:unread}}` — all currently unread articles
+- Optional **unstar-after-pull**: after pulling, the star is removed from FreshRSS, turning the star into a one-shot "log this to Obsidian" gesture in Capy Reader.
+- Test-connection button right in the settings tab, with actionable error messages.
 
-Optional **unstar-after-pull**: after inserting starred articles, the star is removed from FreshRSS, turning the star into a one-shot "log this to Obsidian" gesture in Capy Reader.
+## How "starred since last pull" works
+
+FreshRSS does not store *when* you starred an article (its Google Reader API only exposes crawl and publication dates), so date-window filters like "starred yesterday" aren't reliably possible. Instead, this plugin keeps a local `seen-ids.json` ledger of every starred article it has pulled. `{{freshrss:starred-new}}` returns starred articles not yet in that ledger — i.e. what you starred since the last successful pull. In a daily-note cadence, that is effectively "what I actually read yesterday." The ledger lives in the plugin's data folder and survives restarts.
 
 ## Requirements
 
@@ -26,8 +28,12 @@ Optional **unstar-after-pull**: after inserting starred articles, the star is re
 ### Manual Install
 
 1. Run `npm install && npm run build`
-2. Copy `main.js`, `manifest.json`, and (optionally) `styles.css` into `<vault>/.obsidian/plugins/obsidian-freshrss/`
+2. Copy `main.js`, `manifest.json` into `<vault>/.obsidian/plugins/obsidian-freshrss/`
 3. Enable the plugin in Obsidian settings
+
+### Via BRAT
+
+Add `alexanderjfink/obsidian-freshrss` as a beta plugin.
 
 ## Configuration
 
@@ -36,7 +42,10 @@ Open **Settings → FreshRSS Bridge** and configure:
 - **FreshRSS URL** — e.g. `https://freshrss.inhibitor.cloud`
 - **Username** and **API password** — from the FreshRSS API settings page (not your web login password)
 - **Article template** — e.g. `- [{{title}}]({{url}})`
+- **Unstar after pull** — optional; consumes stars so the starred queue doubles as your "to log" inbox
 - **Periodic Notes folder** — e.g. `Daily Notes/`, if you want template variables auto-processed when daily notes are created
+
+Use the **test button** next to the API password field to verify connectivity with detailed diagnostics.
 
 ### Template Variables
 
@@ -45,10 +54,8 @@ Use these in your Core Templates or Periodic Notes templates:
 | Variable | Meaning |
 | --- | --- |
 | `{{freshrss:starred}}` | All currently starred articles |
-| `{{freshrss:starred-yesterday}}` | Articles starred yesterday |
-| `{{freshrss:starred-today}}` | Articles starred today |
-| `{{freshrss:starred-week}}` | Starred in the last 7 days |
-| `{{freshrss:starred-month}}` | Starred in the last 30 days |
+| `{{freshrss:starred-new}}` | Starred since the last pull |
+| `{{freshrss:starred-backlog}}` | Starred articles pulled previously |
 | `{{freshrss:unread}}` | All unread articles |
 
 ### Article Template Variables
@@ -61,19 +68,15 @@ Use these in the article template setting:
 | `{{url}}` | Article URL |
 | `{{feedTitle}}` | Feed name |
 | `{{publishedDate}}` | Publication date (YYYY-MM-DD) |
-| `{{starredDate}}` | Date you starred (i.e. read) the article (YYYY-MM-DD) |
+| `{{crawledDate}}` | Date FreshRSS fetched the article (YYYY-MM-DD) |
 | `{{excerpt}}` | Short plain-text excerpt |
 
 ### Example Daily Note Template
 
 ```markdown
-## What I actually read yesterday
+## What I actually read
 
-{{freshrss:starred-yesterday}}
-
-## Still unread
-
-{{freshrss:unread}}
+{{freshrss:starred-new}}
 ```
 
 ## Commands
@@ -81,24 +84,16 @@ Use these in the article template setting:
 Open the Command Palette (`Cmd/Ctrl+P`) and type "FreshRSS":
 
 - Insert starred articles
-- Insert articles starred yesterday / today / last week / last month
+- Insert newly starred articles (since last pull)
+- Insert starred backlog
 - Insert unread articles
 - Test FreshRSS connection
-
-## How it works
-
-The plugin talks to FreshRSS's Google Reader-compatible API (`/api/greader.php`) with the `GoogleLogin` auth header, fetches the `user/-/state/com.google/starred` stream, and filters by the `timestampUsec` each item carries — which, for the starred stream, reflects **when the star was applied**, not when the article was published. That timestamp drives the yesterday/today/week/month windows.
-
-The "unstar after pull" option uses `edit-tag` with `r=user/-/state/com.google/starred` to remove the star after the articles are inserted, so your starred queue doubles as the "to be logged to Obsidian" inbox.
 
 ## Notes
 
 - All requests use Obsidian's `requestUrl` (bypasses CORS restrictions).
-- The API password is stored in Obsidian's plugin data on this device — treat it like any local credential.
-
-## Security
-
-The plugin only makes requests to your configured FreshRSS URL with your API credentials. Nothing else is sent anywhere.
+- The API password and the seen-IDs ledger are stored locally in your vault's plugin data.
+- Endpoint paths (`subscription/list`, `stream/contents`, `edit-tag`, `token`) were verified against FreshRSS's `greader.php` source.
 
 ## License
 

@@ -138,7 +138,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Unstar after pull")
 			.setDesc(
-				"When inserting starred articles, remove the star from FreshRSS afterwards — the star becomes a one-shot 'log this to Obsidian' gesture"
+				"After pulling starred articles, remove the star from FreshRSS — the star becomes a one-shot 'log this to Obsidian' gesture"
 			)
 			.addToggle((toggle) =>
 				toggle
@@ -184,10 +184,8 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 		const varList = containerEl.createEl("ul");
 		[
 			"{{freshrss:starred}} — Everything currently starred",
-			"{{freshrss:starred-yesterday}} — Articles starred yesterday (the 'actually read' log)",
-			"{{freshrss:starred-today}} — Articles starred today",
-			"{{freshrss:starred-week}} — Articles starred in the last 7 days",
-			"{{freshrss:starred-month}} — Articles starred in the last 30 days",
+			"{{freshrss:starred-new}} — Starred since the last pull (the daily 'actually read' log)",
+			"{{freshrss:starred-backlog}} — Starred articles already pulled before",
 			"{{freshrss:unread}} — All currently unread articles",
 		].forEach((item) => varList.createEl("li", { text: item }));
 
@@ -202,7 +200,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 			"{{url}} — Article URL",
 			"{{feedTitle}} — Feed name",
 			"{{publishedDate}} — Publication date (YYYY-MM-DD)",
-			"{{starredDate}} — Date you starred (i.e. read) the article (YYYY-MM-DD)",
+			"{{crawledDate}} — Date FreshRSS fetched the article (YYYY-MM-DD)",
 			"{{excerpt}} — Short plain-text excerpt",
 		].forEach((item) => articleVarList.createEl("li", { text: item }));
 	}

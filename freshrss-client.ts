@@ -9,17 +9,23 @@ import { requestUrl } from "obsidian";
  *   2. Use the returned "Auth=<user>/<token>" value in the
  *      Authorization: GoogleLogin header for subsequent requests.
  *
- * The Passwd is the FreshRSS "API password" (Settings -> API), not the
- * web login password.
+ * Endpoints verified against FreshRSS's greader.php source (edge branch):
+ *   - reader/api/0/subscription/list
+ *   - reader/api/0/stream/contents?s=<stream>
+ *   - reader/api/0/token
+ *   - reader/api/0/edit-tag
+ *
+ * NOTE: FreshRSS does not store or expose a "starred at" timestamp.
+ * timestampUsec on streamed items is the crawl date, not the star date.
+ * Star-recency must therefore be tracked client-side (see plugin main.ts).
  */
 export interface FreshRSSArticle {
 	id: string; // hex item id
 	title: string;
 	link: string;
-	feedId: string; // hex feed id
 	feedTitle: string;
 	published: number; // unix seconds: when the article was published
-	starredAt: number; // unix seconds: when the star was applied
+	crawledAt: number; // unix seconds: when FreshRSS fetched the article
 	excerpt: string;
 }
 
@@ -67,9 +73,7 @@ export class FreshRSSClient {
 		const response = await requestUrl({
 			url: `${this.apiUrl}/accounts/ClientLogin`,
 			method: "POST",
-			headers: {
-				"Content-Type": "application/x-www-form-urlencoded",
-			},
+			headers: { "Content-Type": "application/x-www-form-urlencoded" },
 			body,
 		});
 
@@ -87,13 +91,11 @@ export class FreshRSSClient {
 		return this.authToken;
 	}
 
-	private async token(): Promise<string> {
-		if (this.authToken) return this.authToken;
-		return this.login();
-	}
-
 	private async authHeader(): Promise<string> {
-		return `GoogleLogin auth=${await this.token()}`;
+		if (!this.authToken) {
+			await this.login();
+		}
+		return `GoogleLogin auth=${this.authToken}`;
 	}
 
 	/** Force re-login (e.g. after a 401 from a stale token). */
@@ -105,8 +107,6 @@ export class FreshRSSClient {
 	private hexId(longId: string): string {
 		const m = /(?:reader\/)?item\/([0-9a-fA-F]+)$/.exec(longId);
 		if (m) return m[1];
-		const n = /^feed\/([0-9]+)$/.exec(longId);
-		if (n) return n[1];
 		return longId;
 	}
 
@@ -121,95 +121,80 @@ export class FreshRSSClient {
 	}
 
 	/**
-	 * Fetch all items of a stream (e.g. "user/-/state/com.google/starred"),
-	 * following continuation tokens up to maxItems.
+	 * Fetch all items of a stream, following continuation tokens up to maxItems.
+	 * Uses the s= query parameter form of stream/contents, which FreshRSS
+	 * supports explicitly (BazQux compatibility path in greader.php).
 	 */
-	private async fetchStream(
-		stream: string,
-		maxItems: number,
-		excludeStream?: string
-	): Promise<StreamItem[]> {
+	private async fetchStream(stream: string, maxItems: number): Promise<StreamItem[]> {
 		const items: StreamItem[] = [];
-		let continuation: string | undefined;
+		let continuation = 0;
 		let guard = 0;
 
 		do {
 			const params = new URLSearchParams({
 				s: stream,
-				n: String(Math.min(1000, maxItems - items.length)),
+				n: String(Math.min(200, maxItems - items.length)),
+				r: "d", // descending date order
 				output: "json",
 			});
-			if (excludeStream) params.set("xt", excludeStream);
-			if (continuation) params.set("c", continuation);
+			if (continuation > 0) params.set("c", String(continuation));
 
 			const response = await requestUrl({
-				url: `${this.apiUrl}/reader/api/0/stream/items/full/...?${params.toString()}`,
+				url: `${this.apiUrl}/reader/api/0/stream/contents?${params.toString()}`,
 				method: "GET",
 				headers: { Authorization: await this.authHeader() },
 			});
 
 			const data = response.json;
 			if (!data || !Array.isArray(data.items)) {
-				throw new Error("Malformed API response");
+				throw new Error("Malformed API response from stream/contents");
 			}
 
 			for (const item of data.items) {
 				items.push(item);
 			}
 
-			continuation =
-				typeof data.continuation === "string" && data.continuation.length > 0
-					? data.continuation
-					: undefined;
+			const next = typeof data.continuation === "string" ? parseInt(data.continuation, 10) : NaN;
+			continuation = Number.isFinite(next) && next > 0 ? next : 0;
 			guard++;
-		} while (continuation && items.length < maxItems && guard < 50);
+		} while (continuation > 0 && items.length < maxItems && guard < 50);
 
 		return items;
 	}
 
 	/** GET a stream, retrying once with a fresh login if the token went stale. */
-	private async getStreamWithRetry(
-		stream: string,
-		maxItems: number,
-		excludeStream?: string
-	): Promise<StreamItem[]> {
+	private async getStreamWithRetry(stream: string, maxItems: number): Promise<StreamItem[]> {
 		try {
-			return await this.fetchStream(stream, maxItems, excludeStream);
+			return await this.fetchStream(stream, maxItems);
 		} catch (error) {
 			const msg = String(error?.message || error);
 			if (msg.includes("401") || msg.toLowerCase().includes("unauthorized")) {
 				this.invalidate();
-				return await this.fetchStream(stream, maxItems, excludeStream);
+				return await this.fetchStream(stream, maxItems);
 			}
 			throw error;
 		}
 	}
 
 	private toItem(item: StreamItem): FreshRSSArticle {
-		// timestampUsec (microseconds) is when the item entered this stream —
-		// i.e. when the star was applied, for the starred stream.
-		// Fall back to crawl time, then publish time.
-		let starredAtMs = 0;
+		let crawledMs = 0;
 		if (item.timestampUsec) {
-			starredAtMs = parseInt(item.timestampUsec, 10) / 1000;
+			crawledMs = parseInt(item.timestampUsec, 10) / 1000;
 		} else if (item.crawlTimeMsec) {
-			starredAtMs = parseInt(item.crawlTimeMsec, 10);
-		} else if (item.published) {
-			starredAtMs = item.published * 1000;
+			crawledMs = parseInt(item.crawlTimeMsec, 10);
 		}
 		return {
 			id: this.hexId(item.id || ""),
 			title: item.title || "Untitled",
 			link: item.canonical?.[0]?.href || "",
-			feedId: item.origin?.streamId ? this.hexId(item.origin.streamId) : "",
 			feedTitle: item.origin?.title || "",
 			published: item.published || 0,
-			starredAt: Math.floor(starredAtMs / 1000),
+			crawledAt: Math.floor(crawledMs / 1000),
 			excerpt: this.excerptFrom(item),
 		};
 	}
 
-	/** All starred articles, newest star first. */
+	/** All starred articles (FreshRSS "favourites"), newest crawl first. */
 	async getStarred(maxItems: number): Promise<FreshRSSArticle[]> {
 		const raw = await this.getStreamWithRetry(
 			"user/-/state/com.google/starred",
@@ -218,18 +203,11 @@ export class FreshRSSClient {
 		return raw.map((item) => this.toItem(item));
 	}
 
-	/** All items in the reading list (optionally unread-only via xt exclusion). */
-	async getReadingList(
-		maxItems: number,
-		options?: { unreadOnly?: boolean }
-	): Promise<FreshRSSArticle[]> {
-		const excludeStream = options?.unreadOnly
-			? "user/-/state/com.google/read"
-			: undefined;
+	/** All unread articles, newest first. */
+	async getUnread(maxItems: number): Promise<FreshRSSArticle[]> {
 		const raw = await this.getStreamWithRetry(
-			"user/-/subscription/",
-			maxItems,
-			excludeStream
+			"user/-/state/com.google/unread",
+			maxItems
 		);
 		return raw.map((item) => this.toItem(item));
 	}
@@ -301,10 +279,10 @@ export class FreshRSSClient {
 			return `✗ Could not reach FreshRSS: ${msg}`;
 		}
 
-		// Step 2: verify with a real authenticated query
+		// Step 2: verify with a real authenticated query (note: subscription/list, hyphenated)
 		try {
 			const response = await requestUrl({
-				url: `${this.apiUrl}/reader/api/0/subscription-list?output=json`,
+				url: `${this.apiUrl}/reader/api/0/subscription/list?output=json`,
 				method: "GET",
 				headers: { Authorization: await this.authHeader() },
 			});
