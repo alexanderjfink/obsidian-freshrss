@@ -1,7 +1,7 @@
 {
 	"id": "obsidian-freshrss",
 	"name": "FreshRSS Bridge",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"minAppVersion": "1.5.0",
 	"description": "Pull articles you starred in FreshRSS (via Capy Reader) into your notes using template variables.",
 	"author": "Alexander J. Fink",
