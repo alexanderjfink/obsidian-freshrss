@@ -212,6 +212,47 @@ export class FreshRSSClient {
 		return raw.map((item) => this.toItem(item));
 	}
 
+	/**
+	 * All articles carrying a FreshRSS user label (tag), e.g. "AI-Ethics".
+	 * Uses the s= query-parameter form so label names with spaces work too.
+	 */
+	async getLabeled(label: string, maxItems: number): Promise<FreshRSSArticle[]> {
+		const trimmed = label.trim();
+		if (!trimmed) {
+			throw new Error("Empty label name");
+		}
+		const raw = await this.getStreamWithRetry(
+			`user/-/label/${trimmed}`,
+			maxItems
+		);
+		return raw.map((item) => this.toItem(item));
+	}
+
+	/**
+	 * List all user labels (tags) in the account, via tag/list.
+	 * Used to populate the settings dropdown; FreshRSS mixes in state
+	 * streams, so only the user/-/label/ prefix is kept.
+	 */
+	async getLabels(): Promise<string[]> {
+		const response = await requestUrl({
+			url: `${this.apiUrl}/reader/api/0/tag/list?output=json`,
+			method: "GET",
+			headers: { Authorization: await this.authHeader() },
+		});
+		const data = response.json;
+		if (!data || !Array.isArray(data.tags)) {
+			throw new Error("Malformed tag/list response");
+		}
+		const labels: string[] = [];
+		for (const t of data.tags) {
+			const id = typeof t === "string" ? t : t?.id;
+			if (typeof id === "string" && id.startsWith("user/-/label/")) {
+				labels.push(id.substring("user/-/label/".length));
+			}
+		}
+		return labels.sort((a, b) => a.localeCompare(b));
+	}
+
 	/** Fetch the short-lived T token required for modification requests. */
 	private async getEditToken(): Promise<string> {
 		const response = await requestUrl({

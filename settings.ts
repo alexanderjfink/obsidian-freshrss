@@ -1,5 +1,10 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { App, PluginSettingTab, Setting, Notice } from "obsidian";
 import FreshRSSPlugin from "./main";
+
+export interface LabelMapping {
+	label: string;
+	notePath: string;
+}
 
 export interface FreshRSSPluginSettings {
 	freshrssUrl: string;
@@ -11,6 +16,10 @@ export interface FreshRSSPluginSettings {
 	dailyNoteFolder: string;
 	unstarAfterPull: boolean;
 	includeExcerpt: boolean;
+	labelMappings: LabelMapping[];
+	refreshOnOpen: boolean;
+	openCooldownMinutes: number;
+	autoRefreshIntervalMinutes: number; // 0 = off
 }
 
 export const DEFAULT_SETTINGS: FreshRSSPluginSettings = {
@@ -23,6 +32,10 @@ export const DEFAULT_SETTINGS: FreshRSSPluginSettings = {
 	dailyNoteFolder: "",
 	unstarAfterPull: false,
 	includeExcerpt: false,
+	labelMappings: [],
+	refreshOnOpen: true,
+	openCooldownMinutes: 5,
+	autoRefreshIntervalMinutes: 0,
 };
 
 export class FreshRSSSettingTab extends PluginSettingTab {
@@ -203,5 +216,172 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 			"{{crawledDate}} — Date FreshRSS fetched the article (YYYY-MM-DD)",
 			"{{excerpt}} — Short plain-text excerpt",
 		].forEach((item) => articleVarList.createEl("li", { text: item }));
+
+		containerEl.createEl("h3", { text: "Label → Note mappings" });
+		containerEl.createEl("p", {
+			text:
+				"Each mapping maintains a running article list for a FreshRSS label. " +
+				"The mapped note gets a marked section that is rewritten with the current " +
+				"label contents — on open (with a cooldown) and/or on an interval, whichever you enable.",
+		});
+
+		const mappingsEl = containerEl.createDiv("freshrss-mappings");
+		this.renderMappings(mappingsEl);
+
+		new Setting(containerEl)
+			.setName("Refresh mapped notes on open")
+			.setDesc("Fetch fresh label contents each time a mapped note is opened (subject to the cooldown)")
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.refreshOnOpen)
+					.onChange(async (value) => {
+						this.plugin.settings.refreshOnOpen = value;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("Open cooldown (minutes)")
+			.setDesc("Minimum minutes between server fetches for the same mapped note when reopening it")
+			.addText((text) =>
+				text
+					.setValue(String(this.plugin.settings.openCooldownMinutes))
+					.onChange(async (value) => {
+						const n = parseInt(value, 10);
+						if (Number.isFinite(n) && n >= 0) {
+							this.plugin.settings.openCooldownMinutes = n;
+							await this.plugin.saveSettings();
+						}
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("Background refresh interval (minutes, 0 = off)")
+			.setDesc("Also refresh all mapped notes on a timer while Obsidian runs. 0 disables.")
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOption("0", "Off")
+					.addOption("15", "Every 15 minutes")
+					.addOption("30", "Every 30 minutes")
+					.addOption("60", "Every 60 minutes")
+					.setValue(String(this.plugin.settings.autoRefreshIntervalMinutes))
+					.onChange(async (value) => {
+						this.plugin.settings.autoRefreshIntervalMinutes = parseInt(value, 10);
+						await this.plugin.saveSettings();
+						this.plugin.setupAutoRefresh();
+					})
+			);
+	}
+
+	private renderMappings(container: HTMLElement): void {
+		container.empty();
+
+		const mappings = this.plugin.settings.labelMappings;
+
+		if (mappings.length === 0) {
+			container.createEl("p", {
+				text: "No mappings yet. Add one below — pick one of your live FreshRSS labels and the note to maintain.",
+			});
+		}
+
+		for (const mapping of mappings) {
+			const row = new Setting(container)
+				.setName(mapping.label)
+				.setClass("freshrss-mapping-row");
+
+			row.addText((text) =>
+				text
+					.setValue(mapping.notePath)
+					.setPlaceholder("Reading Lists/AI Ethics.md")
+					.onChange(async (value) => {
+						mapping.notePath = value.trim();
+						await this.plugin.saveSettings();
+					})
+			);
+
+			row.addExtraButton((btn) =>
+				btn
+					.setIcon("trash")
+					.setTooltip("Remove mapping (note file is left untouched)")
+					.onClick(async () => {
+						this.plugin.settings.labelMappings = mappings.filter(
+							(m) => !(m.label === mapping.label && m.notePath === mapping.notePath)
+						);
+						await this.plugin.saveSettings();
+						this.renderMappings(container);
+					})
+			);
+		}
+
+		// ---- add row ----
+		let chosenLabel = "";
+		let notePathValue = "";
+
+		const addRow = new Setting(container).setName("Add mapping").setClass("freshrss-mapping-add");
+
+		addRow.addDropdown((dropdown) =>
+			dropdown
+				.addOption("", "Choose label…")
+				.onChange(async (value) => {
+					chosenLabel = value;
+				})
+		).then((setting) => {
+			// populate options after construction (labels may load async)
+			const dd = setting.components[setting.components.length - 1] as any;
+			if (dd && dd.selectEl) {
+				for (const label of this.plugin.availableLabels) {
+					dd.selectEl.createEl("option", { value: label, text: label });
+				}
+			}
+		});
+
+		addRow.addText((text) =>
+			text.setPlaceholder("Reading Lists/AI Ethics.md").onChange((value) => {
+				notePathValue = value;
+			})
+		);
+
+		addRow.addExtraButton((btn) =>
+			btn
+				.setIcon("plus")
+				.setTooltip("Add mapping")
+				.onClick(async () => {
+					if (!chosenLabel || !notePathValue.trim()) {
+						new Notice("Pick a label and enter a note path first");
+						return;
+					}
+					if (mappings.some((m) => m.label === chosenLabel)) {
+						new Notice("That label already has a mapping");
+						return;
+					}
+					this.plugin.settings.labelMappings.push({
+						label: chosenLabel,
+						notePath: notePathValue.trim(),
+					});
+					await this.plugin.saveSettings();
+					this.renderMappings(container);
+				})
+		);
+
+		new Setting(container)
+			.setName("Labels")
+			.setDesc("Reload the label list from FreshRSS, then reopen settings to see them in the dropdown")
+			.addButton((button) =>
+				button
+					.setButtonText("Refresh labels")
+					.onClick(async () => {
+						button.setDisabled(true);
+						try {
+							await this.plugin.loadAvailableLabels();
+							new Notice(
+								this.plugin.availableLabels.length
+									? `Loaded ${this.plugin.availableLabels.length} label(s)`
+									: "No labels found (or connection failed)"
+							);
+						} finally {
+							button.setDisabled(false);
+						}
+					})
+			);
 	}
 }
