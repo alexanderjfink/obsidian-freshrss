@@ -1,5 +1,6 @@
 import { App, PluginSettingTab, Setting, Notice } from "obsidian";
 import FreshRSSPlugin from "./main";
+import { NotePathSuggest } from "./suggest";
 
 export interface LabelMapping {
 	label: string;
@@ -289,15 +290,23 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 				.setName(mapping.label)
 				.setClass("freshrss-mapping-row");
 
-			row.addText((text) =>
+			row.addText((text) => {
 				text
 					.setValue(mapping.notePath)
 					.setPlaceholder("Reading Lists/AI Ethics.md")
 					.onChange(async (value) => {
 						mapping.notePath = value.trim();
 						await this.plugin.saveSettings();
-					})
-			);
+					});
+				new NotePathSuggest(
+					this.app,
+					text.inputEl,
+					async (path) => {
+						mapping.notePath = path;
+						await this.plugin.saveSettings();
+					}
+				);
+			});
 
 			row.addExtraButton((btn) =>
 				btn
@@ -335,11 +344,14 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 			}
 		});
 
-		addRow.addText((text) =>
+		addRow.addText((text) => {
 			text.setPlaceholder("Reading Lists/AI Ethics.md").onChange((value) => {
 				notePathValue = value;
-			})
-		);
+			});
+			new NotePathSuggest(this.app, text.inputEl, (path) => {
+				notePathValue = path;
+			});
+		});
 
 		addRow.addExtraButton((btn) =>
 			btn
