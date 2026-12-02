@@ -365,7 +365,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 
 		new Setting(container)
 			.setName("Labels")
-			.setDesc("Reload the label list from FreshRSS, then reopen settings to see them in the dropdown")
+			.setDesc("Reload the label list from your FreshRSS account; the dropdown updates immediately")
 			.addButton((button) =>
 				button
 					.setButtonText("Refresh labels")
@@ -373,13 +373,17 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 						button.setDisabled(true);
 						try {
 							await this.plugin.loadAvailableLabels();
+							const count = this.plugin.availableLabels.length;
 							new Notice(
-								this.plugin.availableLabels.length
-									? `Loaded ${this.plugin.availableLabels.length} label(s)`
-									: "No labels found (or connection failed)"
+								count
+									? `Loaded ${count} label(s) — dropdown updated`
+									: "No labels found. Either the account has no applied labels, or the connection failed (check console for details).",
+								8000
 							);
 						} finally {
 							button.setDisabled(false);
+							// Repopulate the add-mapping dropdown right away
+							this.renderMappings(container);
 						}
 					})
 			);

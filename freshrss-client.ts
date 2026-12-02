@@ -231,9 +231,11 @@ export class FreshRSSClient {
 	/**
 	 * List all user labels (tags) in the account, via tag/list.
 	 * Used to populate the settings dropdown; FreshRSS mixes in state
-	 * streams, so only the user/-/label/ prefix is kept.
+	 * streams and categories (type: folder), so only the user/-/label/
+	 * prefix entries are kept. Categories and labels share the same
+	 * user/-/label/ namespace, so both appear; users may want either.
 	 */
-	async getLabels(): Promise<string[]> {
+	async getLabels(): Promise<{ name: string; type: "folder" | "tag" }[]> {
 		const response = await requestUrl({
 			url: `${this.apiUrl}/reader/api/0/tag/list?output=json`,
 			method: "GET",
@@ -241,16 +243,21 @@ export class FreshRSSClient {
 		});
 		const data = response.json;
 		if (!data || !Array.isArray(data.tags)) {
-			throw new Error("Malformed tag/list response");
+			console.debug("FreshRSS tag/list response:", JSON.stringify(data));
+			throw new Error("Malformed tag/list response (see console for details)");
 		}
-		const labels: string[] = [];
+		const labels: { name: string; type: "folder" | "tag" }[] = [];
 		for (const t of data.tags) {
 			const id = typeof t === "string" ? t : t?.id;
+			const type = typeof t === "object" && t?.type === "folder" ? "folder" : "tag";
 			if (typeof id === "string" && id.startsWith("user/-/label/")) {
-				labels.push(id.substring("user/-/label/".length));
+				labels.push({
+					name: id.substring("user/-/label/".length),
+					type,
+				});
 			}
 		}
-		return labels.sort((a, b) => a.localeCompare(b));
+		return labels.sort((a, b) => a.name.localeCompare(b.name));
 	}
 
 	/** Fetch the short-lived T token required for modification requests. */

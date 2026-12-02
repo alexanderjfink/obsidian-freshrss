@@ -197,7 +197,10 @@ export default class FreshRSSPlugin extends Plugin {
 	/** Fetch the account's label names (for the settings dropdown). */
 	async loadAvailableLabels(): Promise<void> {
 		try {
-			this.availableLabels = await this.getClient().getLabels();
+			const all = await this.getClient().getLabels();
+			this.availableLabels = all.map((l) =>
+				l.type === "folder" ? `${l.name} (category)` : l.name
+			);
 		} catch (error) {
 			console.warn("FreshRSS plugin: could not load labels", error);
 			this.availableLabels = [];
