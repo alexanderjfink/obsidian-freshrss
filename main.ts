@@ -20,6 +20,21 @@ interface SeenState {
 
 const LABEL_VAR_REGEX = /\{\{freshrss:label:([^}]+)\}\}/g;
 
+/**
+ * Persistent placeholder anchoring a managed label list inside a note.
+ * Visible form (what the user types):  {{freshrss:list:AI-Ethics}}
+ * After the first refresh it becomes an invisible anchor comment:
+ *                                        <!-- freshrss:list:AI-Ethics -->
+ * Both forms are recognised everywhere; the comment form keeps the
+ * rendered list clean in reading view while still being movable/editable.
+ */
+const LIST_PLACEHOLDER_REGEX = /\{\{freshrss:list:([^}]+)\}\}/g;
+const LIST_ANCHOR_REGEX = /<!--\s*freshrss:list:([^>]*?)\s*-->/g;
+
+function listAnchor(label: string): string {
+	return `<!-- freshrss:list:${label} -->`;
+}
+
 function markerFor(label: string, kind: "start" | "end"): string {
 	return `<!-- freshrss:label:${label}:${kind} -->`;
 }
@@ -32,6 +47,7 @@ export default class FreshRSSPlugin extends Plugin {
 	availableLabels: string[] = [];
 	private lastRefresh: Record<string, number> = {}; // notePath -> epoch ms
 	private autoRefreshTimer: number | null = null;
+	private labelListCache: Map<string, string> = new Map();
 
 	async onload() {
 		await this.loadSettings();
@@ -90,6 +106,18 @@ export default class FreshRSSPlugin extends Plugin {
 			callback: async () => {
 				const count = await this.refreshAllMappedNotes();
 				new Notice(`Refreshed ${count} mapped note(s)`);
+			},
+		});
+
+		this.addCommand({
+			id: "refresh-current-note",
+			name: "Refresh label lists in this note now",
+			checkCallback: (checking: boolean) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== "md") return false;
+				if (checking) return true;
+				this.manualRefresh(file);
+				return true;
 			},
 		});
 
@@ -263,7 +291,6 @@ export default class FreshRSSPlugin extends Plugin {
 		const limit = Math.min(this.settings.articleLimit, 1000);
 		return client.getLabeled(label, limit);
 	}
-
 	private async insertArticles(editor: Editor, filter: ArticleFilter) {
 		try {
 			const articles = await this.fetchArticles(filter);
@@ -287,56 +314,102 @@ export default class FreshRSSPlugin extends Plugin {
 		return this.settings.labelMappings.find((m) => m.notePath === notePath);
 	}
 
+	/** Manual refresh: bypasses the on-open cooldown entirely. */
+	private async manualRefresh(file: TFile): Promise<void> {
+		try {
+			const mapping = this.mappingFor(file.path);
+			if (mapping) {
+				await this.refreshMappedNote(mapping);
+			}
+			const count = await this.refreshCurrentNoteLabels(file);
+			this.lastRefresh[file.path] = Date.now();
+			new Notice(
+				count > 0 || mapping
+					? `Refreshed ${count || 1} label list(s)`
+					: "No FreshRSS label lists found in this note"
+			);
+		} catch (error) {
+			new Notice(`FreshRSS error: ${error?.message || "Unknown error"}`, 5000);
+		}
+	}
+
 	/** Refresh a note on open, honouring the per-note cooldown. */
 	private async refreshNoteIfMapped(file: TFile): Promise<void> {
 		const mapping = this.mappingFor(file.path);
-		if (!mapping) return;
+		const hasPlaceholderOrAnchor = await this.noteHasManagedLists(file);
+		if (!mapping && !hasPlaceholderOrAnchor) return;
 
 		const now = Date.now();
 		const cooldownMs = this.settings.openCooldownMinutes * 60 * 1000;
 		if ((this.lastRefresh[file.path] || 0) + cooldownMs > now) return;
 		this.lastRefresh[file.path] = now;
 
-		await this.refreshMappedNote(mapping);
+		if (mapping) {
+			await this.refreshMappedNote(mapping);
+		}
+		if (hasPlaceholderOrAnchor) {
+			await this.refreshCurrentNoteLabels(file);
+		}
+	}
+
+	/** Does the note contain placeholders, anchors, or map to any label? */
+	private async noteHasManagedLists(file: TFile): Promise<boolean> {
+		try {
+			const content = await this.app.vault.read(file);
+			return (
+				LIST_PLACEHOLDER_REGEX.test(content) ||
+				LIST_ANCHOR_REGEX.test(content) ||
+				this.templateEngine.findVariables(content).some(
+					(v) => (v as unknown as { type: string }).type === "label"
+				) ||
+				content.includes("{{freshrss:label:")
+			);
+		} catch {
+			return false;
+		}
 	}
 
 	/**
-	 * Rewrite the marked section of the mapped note with the current label
-	 * contents. Creates the note (with markers) if it does not exist yet.
+	 * Refresh every managed label section in an existing note — driven by
+	 * mappings for this note plus any {{freshrss:list:...}} placeholders or
+	 * anchors already present in the content. This is what the manual
+	 * "Refresh this note" command runs.
+	 */
+	async refreshCurrentNoteLabels(file: TFile): Promise<number> {
+		const content = await this.app.vault.read(file);
+		const labels = await this.labelsInNote(file, content);
+		if (labels.length === 0) return 0;
+
+		await this.primeLabelListCache(labels);
+		return await this.refreshNoteLabelSections(file, labels);
+	}
+
+	/**
+	 * Legacy path: refresh a mapped note (from settings mappings). Now
+	 * delegates to the section-based refresh so placeholders and markers
+	 * both work. Creates the note with a default placeholder if missing.
 	 */
 	private async refreshMappedNote(mapping: LabelMapping): Promise<boolean> {
 		const { label, notePath } = mapping;
 
 		try {
-			const articles = await this.fetchLabelArticles(label);
-			const list = this.templateEngine.formatArticles(articles);
-
-			const startMarker = markerFor(label, "start");
-			const endMarker = markerFor(label, "end");
-			const section = `${startMarker}\n${list}\n${endMarker}`;
-
-			// Create note if missing
 			const existing = this.app.vault.getAbstractFileByPath(notePath);
 			if (!(existing instanceof TFile)) {
-				await this.app.vault.create(notePath, `# ${label}\n\n${section}\n`);
+				await this.app.vault.create(
+					notePath,
+					`# ${label}\n\n{{freshrss:list:${label}}}\n`
+				);
+				// Immediately fill it
+				const created = this.app.vault.getAbstractFileByPath(notePath);
+				if (created instanceof TFile) {
+					await this.refreshCurrentNoteLabels(created);
+				}
 				return true;
 			}
 
-			await this.app.vault.process(existing, (content) => {
-				const startIdx = content.indexOf(startMarker);
-				const endIdx = content.indexOf(endMarker);
-
-				if (startIdx === -1 && endIdx === -1) {
-					// No markers yet: append a fresh section
-					return content.trimEnd() + `\n\n${section}\n`;
-				}
-
-				const prefix = startIdx === -1 ? content : content.slice(0, startIdx);
-				const suffix = content.slice(endIdx === -1 ? content.length : endIdx + endMarker.length);
-				return `${prefix}${startMarker}\n${list}\n${endMarker}${suffix}`;
-			});
-
-			return true;
+			await this.primeLabelListCache([label]);
+			const updated = await this.refreshNoteLabelSections(existing, [label]);
+			return updated > 0;
 		} catch (error) {
 			console.error(`FreshRSS plugin: failed to refresh ${notePath} (${label})`, error);
 			return false;
@@ -351,6 +424,125 @@ export default class FreshRSSPlugin extends Plugin {
 			if (ok) count++;
 		}
 		return count;
+	}
+
+	/**
+	 * Refresh one note's managed label sections. Handles three stages:
+	 *   1. Placeholder {{freshrss:list:<Label>}} — convert to anchor + section
+	 *   2. Anchor comment with existing markers — rewrite between markers
+	 *   3. Anchor comment, markers missing — insert section right after anchor
+	 */
+	private async refreshNoteLabelSections(
+		file: TFile,
+		labels: string[]
+	): Promise<number> {
+		let updated = 0;
+
+		await this.app.vault.process(file, (content) => {
+			let result = content;
+
+			for (const label of labels) {
+				const placeholder = `{{freshrss:list:${label}}}`;
+				const anchor = listAnchor(label);
+				const startMarker = markerFor(label, "start");
+				const endMarker = markerFor(label, "end");
+
+				const hasPlaceholder = result.includes(placeholder);
+				const hasAnchor = result.includes(anchor);
+				// {{freshrss:label:<Label>}} inline variables count too: they
+				// become anchors + sections on refresh.
+				const labelVar = `{{freshrss:label:${label}}}`;
+				const hasLabelVar = result.includes(labelVar);
+
+				if (hasPlaceholder || hasLabelVar) {
+					// Stage 1: replace first occurrence of the placeholder (or
+					// label variable) with anchor + markers; list filled async.
+					const target = hasPlaceholder ? placeholder : labelVar;
+					result = result.replace(target, `${anchor}\n${startMarker}\n${endMarker}`);
+					updated++;
+				} else if (hasAnchor) {
+					// Stage 2/3: ensure a filled section exists after the anchor.
+					if (!result.includes(`${anchor}\n${startMarker}`)) {
+						// Markers were removed or never existed: insert fresh ones
+						result = result.replace(
+							anchor,
+							`${anchor}\n${startMarker}\n${endMarker}`
+						);
+					}
+					updated++;
+				}
+			}
+
+			return result;
+		});
+
+		if (updated === 0) return 0;
+
+		// Second pass: fill every start/end marker pair with fresh content.
+		await this.app.vault.process(file, (content) => {
+			let result = content;
+			for (const label of labels) {
+				const startMarker = markerFor(label, "start");
+				const endMarker = markerFor(label, "end");
+
+				const startIdx = result.indexOf(startMarker);
+				const endIdx = result.indexOf(endMarker);
+				if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) continue;
+
+				// Cache the formatted list to avoid duplicate fetches per label
+				// (fetched below, outside vault.process to keep it synchronous).
+				const list = this.labelListCache.get(label) ?? "";
+				if (!list) continue;
+
+				const prefix = result.slice(0, startIdx + startMarker.length);
+				const suffix = result.slice(endIdx);
+				result = `${prefix}\n${list}\n${suffix}`;
+			}
+			return result;
+		});
+
+		return updated;
+	}
+
+	/** Fill the list cache for the given labels (one fetch per label). */
+	private async primeLabelListCache(labels: string[]): Promise<void> {
+		this.labelListCache = new Map();
+		for (const label of labels) {
+			try {
+				const articles = await this.fetchLabelArticles(label);
+				this.labelListCache.set(
+					label,
+					this.templateEngine.formatArticles(articles)
+				);
+			} catch (error) {
+				console.error(`FreshRSS plugin: failed to fetch label '${label}'`, error);
+				this.labelListCache.set(label, "");
+			}
+		}
+	}
+
+	/** Labels managed inside a note: from mappings for that path, plus any placeholders present. */
+	private async labelsInNote(file: TFile, content: string): Promise<string[]> {
+		const labels = new Set<string>();
+
+		// From mappings
+		for (const m of this.settings.labelMappings) {
+			if (m.notePath === file.path) labels.add(m.label);
+		}
+
+		// From explicit placeholders/anchors in the note itself
+		const addMatches = (regex: RegExp) => {
+			const re = new RegExp(regex.source, "g");
+			let m: RegExpExecArray | null;
+			while ((m = re.exec(content)) !== null) {
+				labels.add(m[1].trim());
+			}
+		};
+		addMatches(LIST_PLACEHOLDER_REGEX);
+		addMatches(LIST_ANCHOR_REGEX);
+		addMatches(LABEL_VAR_REGEX);
+
+		return [...labels];
 	}
 
 	setupAutoRefresh(): void {
