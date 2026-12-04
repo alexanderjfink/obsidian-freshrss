@@ -21,23 +21,28 @@ interface SeenState {
 const LABEL_VAR_REGEX = /\{\{freshrss:label:([^}]+)\}\}/g;
 
 /**
- * Persistent placeholder anchoring a managed label list inside a note.
- * Visible form (what the user types):  {{freshrss:list:AI-Ethics}}
- * After the first refresh it becomes an invisible anchor comment:
- *                                        <!-- freshrss:list:AI-Ethics -->
- * Both forms are recognised everywhere; the comment form keeps the
- * rendered list clean in reading view while still being movable/editable.
+ * Compact managed-list markers, using Obsidian's %% comment syntax
+ * (invisible in reading view and exports, tidy in edit mode):
+ *
+ *   %% freshrss:list:<Label> %%
+ *   - [article](url)
+ *   %% freshrss:list %%
+ *
+ * The opening marker names the label and anchors the section; the bare
+ * closing marker ends it. Older formats are migrated automatically:
+ *   {{freshrss:list:<Label>}}              (initial placeholder)
+ *   <!-- freshrss:list:<Label> --> ... <!-- freshrss:label:<Label>:end -->  (v1.4.0)
  */
-const LIST_PLACEHOLDER_REGEX = /\{\{freshrss:list:([^}]+)\}\}/g;
-const LIST_ANCHOR_REGEX = /<!--\s*freshrss:list:([^>]*?)\s*-->/g;
+const LIST_OPEN_PREFIX = "%% freshrss:list:";
+const LIST_OPEN_SUFFIX = " %%";
+const LIST_CLOSE = "%% freshrss:list %%";
 
-function listAnchor(label: string): string {
-	return `<!-- freshrss:list:${label} -->`;
+function listOpen(label: string): string {
+	return `${LIST_OPEN_PREFIX}${label}${LIST_OPEN_SUFFIX}`;
 }
 
-function markerFor(label: string, kind: "start" | "end"): string {
-	return `<!-- freshrss:label:${label}:${kind} -->`;
-}
+/** Prefixes/lengths for the legacy v1.4.0 HTML-comment format, for migration. */
+const LEGACY_ANCHOR_PREFIX = "<!-- freshrss:list:";
 
 export default class FreshRSSPlugin extends Plugin {
 	settings: FreshRSSPluginSettings;
@@ -357,11 +362,9 @@ export default class FreshRSSPlugin extends Plugin {
 		try {
 			const content = await this.app.vault.read(file);
 			return (
-				LIST_PLACEHOLDER_REGEX.test(content) ||
-				LIST_ANCHOR_REGEX.test(content) ||
-				this.templateEngine.findVariables(content).some(
-					(v) => (v as unknown as { type: string }).type === "label"
-				) ||
+				content.includes("{{freshrss:list:") ||
+				content.includes(LIST_OPEN_PREFIX) ||
+				content.includes(LEGACY_ANCHOR_PREFIX) ||
 				content.includes("{{freshrss:label:")
 			);
 		} catch {
@@ -427,10 +430,10 @@ export default class FreshRSSPlugin extends Plugin {
 	}
 
 	/**
-	 * Refresh one note's managed label sections. Handles three stages:
-	 *   1. Placeholder {{freshrss:list:<Label>}} — convert to anchor + section
-	 *   2. Anchor comment with existing markers — rewrite between markers
-	 *   3. Anchor comment, markers missing — insert section right after anchor
+	 * Refresh one note's managed label sections. Handles the stages:
+	 *   1. New placeholder {{freshrss:list:<Label>}} — convert to open/close markers
+	 *   2. Legacy v1.4.0 HTML-comment format — migrate to compact form
+	 *   3. Compact open/close markers — rewrite the section between them
 	 */
 	private async refreshNoteLabelSections(
 		file: TFile,
@@ -438,37 +441,59 @@ export default class FreshRSSPlugin extends Plugin {
 	): Promise<number> {
 		let updated = 0;
 
+		// First pass (structure): resolve placeholders, migrate legacy, ensure pairs.
 		await this.app.vault.process(file, (content) => {
 			let result = content;
 
 			for (const label of labels) {
 				const placeholder = `{{freshrss:list:${label}}}`;
-				const anchor = listAnchor(label);
-				const startMarker = markerFor(label, "start");
-				const endMarker = markerFor(label, "end");
+				const open = listOpen(label);
+				const close = LIST_CLOSE;
+				// Legacy v1.4.0 scaffolding
+				const legacyAnchor = `<!-- freshrss:list:${label} -->`;
+				const legacyStart = `<!-- freshrss:label:${label}:start -->`;
+				const legacyEnd = `<!-- freshrss:label:${label}:end -->`;
 
-				const hasPlaceholder = result.includes(placeholder);
-				const hasAnchor = result.includes(anchor);
-				// {{freshrss:label:<Label>}} inline variables count too: they
-				// become anchors + sections on refresh.
-				const labelVar = `{{freshrss:label:${label}}}`;
-				const hasLabelVar = result.includes(labelVar);
-
-				if (hasPlaceholder || hasLabelVar) {
-					// Stage 1: replace first occurrence of the placeholder (or
-					// label variable) with anchor + markers; list filled async.
-					const target = hasPlaceholder ? placeholder : labelVar;
-					result = result.replace(target, `${anchor}\n${startMarker}\n${endMarker}`);
+				if (result.includes(placeholder)) {
+					// Stage 1: placeholder becomes the compact marker pair
+					result = result.replace(placeholder, `${open}\n${close}`);
 					updated++;
-				} else if (hasAnchor) {
-					// Stage 2/3: ensure a filled section exists after the anchor.
-					if (!result.includes(`${anchor}\n${startMarker}`)) {
-						// Markers were removed or never existed: insert fresh ones
-						result = result.replace(
-							anchor,
-							`${anchor}\n${startMarker}\n${endMarker}`
+				} else if (
+					result.includes(legacyAnchor) &&
+					result.includes(legacyEnd)
+				) {
+					// Stage 2: migrate v1.4.0 layout to compact form.
+					// <legacyAnchor>\n<legacyStart>\n ... \n<legacyEnd> -> open\n...\nclose
+					const startIdx = result.indexOf(legacyStart);
+					const endIdx = result.indexOf(legacyEnd);
+					if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+						const inner = result.slice(
+							startIdx + legacyStart.length,
+							endIdx
 						);
+						const sect = `${open}${inner}${close}`;
+						const from = result.indexOf(legacyAnchor);
+						const to = endIdx + legacyEnd.length;
+						result = result.slice(0, from) + sect + result.slice(to);
+					} else {
+						// Degenerate: just swap the pieces we can find
+						result = result.replace(legacyAnchor, open);
+						result = result.replace(legacyStart + "\n", "");
+						result = result.replace("\n" + legacyEnd, close);
 					}
+					updated++;
+				} else if (result.includes(open)) {
+					// Stage 3: compact form present — validate the closer exists
+					if (!result.includes(close)) {
+						result = result.replace(open, `${open}\n${close}`);
+					}
+					updated++;
+				} else if (result.includes(`{{freshrss:label:${label}}}`)) {
+					// Inline label variable used as anchor: convert too
+					result = result.replace(
+						`{{freshrss:label:${label}}}`,
+						`${open}\n${close}`
+					);
 					updated++;
 				}
 			}
@@ -478,24 +503,23 @@ export default class FreshRSSPlugin extends Plugin {
 
 		if (updated === 0) return 0;
 
-		// Second pass: fill every start/end marker pair with fresh content.
+		// Second pass (content): fill each open/close pair with fresh content.
 		await this.app.vault.process(file, (content) => {
 			let result = content;
 			for (const label of labels) {
-				const startMarker = markerFor(label, "start");
-				const endMarker = markerFor(label, "end");
+				const open = listOpen(label);
+				const close = LIST_CLOSE;
 
-				const startIdx = result.indexOf(startMarker);
-				const endIdx = result.indexOf(endMarker);
-				if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) continue;
+				const openIdx = result.indexOf(open);
+				if (openIdx === -1) continue;
+				const closeIdx = result.indexOf(close, openIdx + open.length);
+				if (closeIdx === -1) continue;
 
-				// Cache the formatted list to avoid duplicate fetches per label
-				// (fetched below, outside vault.process to keep it synchronous).
 				const list = this.labelListCache.get(label) ?? "";
 				if (!list) continue;
 
-				const prefix = result.slice(0, startIdx + startMarker.length);
-				const suffix = result.slice(endIdx);
+				const prefix = result.slice(0, openIdx + open.length);
+				const suffix = result.slice(closeIdx);
 				result = `${prefix}\n${list}\n${suffix}`;
 			}
 			return result;
@@ -530,7 +554,7 @@ export default class FreshRSSPlugin extends Plugin {
 			if (m.notePath === file.path) labels.add(m.label);
 		}
 
-		// From explicit placeholders/anchors in the note itself
+		// From explicit placeholders/anchors/markers in the note itself
 		const addMatches = (regex: RegExp) => {
 			const re = new RegExp(regex.source, "g");
 			let m: RegExpExecArray | null;
@@ -538,8 +562,11 @@ export default class FreshRSSPlugin extends Plugin {
 				labels.add(m[1].trim());
 			}
 		};
-		addMatches(LIST_PLACEHOLDER_REGEX);
-		addMatches(LIST_ANCHOR_REGEX);
+		addMatches(/\{\{freshrss:list:([^}]+)\}\}/g);
+		// Compact form: %% freshrss:list:<Label> %%
+		addMatches(/%%\s*freshrss:list:([^%]+?)\s*%%/g);
+		// Legacy v1.4.0 HTML-comment anchor
+		addMatches(/<!--\s*freshrss:list:([^>]*?)\s*-->/g);
 		addMatches(LABEL_VAR_REGEX);
 
 		return [...labels];
