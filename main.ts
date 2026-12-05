@@ -355,6 +355,7 @@ export default class FreshRSSPlugin extends Plugin {
 
 	/** Refresh a note on open, honouring the per-note cooldown. */
 	private async refreshNoteIfMapped(file: TFile): Promise<void> {
+		if (this.isProtectedNote(file)) return;
 		const mapping = this.mappingFor(file.path);
 		const hasPlaceholderOrAnchor = await this.noteHasManagedLists(file);
 		if (!mapping && !hasPlaceholderOrAnchor) return;
@@ -604,12 +605,38 @@ export default class FreshRSSPlugin extends Plugin {
 	// ---- template variable processing (daily notes + label variables) ----
 
 	/**
+	 * Should this note be left completely alone by automatic processing?
+	 * True for notes in the core Templates folder, or any excluded folder
+	 * the user has configured. Guards the case where a template containing
+	 * {{freshrss:*}} variables gets expanded in the template itself when opened.
+	 */
+	private isProtectedNote(file: TFile): boolean {
+		const path = file.path;
+
+		// Core Templates plugin folder
+		const templatesPlugin = (this.app as any).internalPlugins?.plugins?.templates;
+		const templatesFolder = templatesPlugin?.instance?.options?.folder;
+		if (typeof templatesFolder === "string" && templatesFolder.trim() !== "") {
+			if (path.startsWith(templatesFolder.replace(/\/+$/, "") + "/")) return true;
+		}
+		// Note: "templates" (default folder name) is protected below regardless.
+
+		// User-configured exclusions
+		for (const folder of this.settings.excludedFolders) {
+			const normalized = (folder || "").replace(/\/+$/, "");
+			if (normalized && path.startsWith(normalized + "/")) return true;
+		}
+		return false;
+	}
+
+	/**
 	 * Expand any unprocessed {{freshrss:...}} template variables in a note
 	 * that was just opened. Covers templates inserted into existing notes
 	 * (Core Templates "Insert template", Templater, or pasting), which the
 	 * vault.on("create") path never sees.
 	 */
 	private async expandTemplatesInOpenedFile(file: TFile): Promise<void> {
+		if (this.isProtectedNote(file)) return;
 		try {
 			const content = await this.app.vault.read(file);
 			const hasStandard = this.templateEngine.findVariables(content).length > 0;

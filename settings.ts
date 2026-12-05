@@ -21,6 +21,7 @@ export interface FreshRSSPluginSettings {
 	refreshOnOpen: boolean;
 	openCooldownMinutes: number;
 	autoRefreshIntervalMinutes: number; // 0 = off
+	excludedFolders: string[]; // never expand variables / manage lists in these
 }
 
 export const DEFAULT_SETTINGS: FreshRSSPluginSettings = {
@@ -37,6 +38,7 @@ export const DEFAULT_SETTINGS: FreshRSSPluginSettings = {
 	refreshOnOpen: true,
 	openCooldownMinutes: 5,
 	autoRefreshIntervalMinutes: 0,
+	excludedFolders: [],
 };
 
 export class FreshRSSSettingTab extends PluginSettingTab {
