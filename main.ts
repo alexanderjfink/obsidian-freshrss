@@ -126,6 +126,20 @@ export default class FreshRSSPlugin extends Plugin {
 			},
 		});
 
+		this.addCommand({
+			id: "expand-template-variables",
+			name: "Expand FreshRSS template variables in this note",
+			checkCallback: (checking: boolean) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== "md") return false;
+				if (checking) return true;
+				this.expandTemplatesInOpenedFile(file).then(() => {
+					new Notice("Template variable expansion complete");
+				});
+				return true;
+			},
+		});
+
 		// Periodic Notes integration (existing behaviour)
 		this.registerEvent(
 			this.app.vault.on("create", (file) => {
@@ -140,16 +154,17 @@ export default class FreshRSSPlugin extends Plugin {
 			})
 		);
 
-		// Label-notes: refresh mapped notes when opened
+		// Label-notes: refresh mapped notes when opened; also expand any
+		// unprocessed {{freshrss:...}} template variables (covers templates
+		// inserted into EXISTING notes, which vault.on("create") never sees).
 		this.registerEvent(
 			this.app.workspace.on("file-open", (file) => {
-				if (
-					this.settings.refreshOnOpen &&
-					file instanceof TFile &&
-					file.extension === "md"
-				) {
+				if (!(file instanceof TFile) || file.extension !== "md") return;
+
+				if (this.settings.refreshOnOpen) {
 					this.refreshNoteIfMapped(file);
 				}
+				this.expandTemplatesInOpenedFile(file);
 			})
 		);
 
@@ -587,6 +602,30 @@ export default class FreshRSSPlugin extends Plugin {
 	}
 
 	// ---- template variable processing (daily notes + label variables) ----
+
+	/**
+	 * Expand any unprocessed {{freshrss:...}} template variables in a note
+	 * that was just opened. Covers templates inserted into existing notes
+	 * (Core Templates "Insert template", Templater, or pasting), which the
+	 * vault.on("create") path never sees.
+	 */
+	private async expandTemplatesInOpenedFile(file: TFile): Promise<void> {
+		try {
+			const content = await this.app.vault.read(file);
+			const hasStandard = this.templateEngine.findVariables(content).length > 0;
+			const hasLabel = content.includes("{{freshrss:label:");
+			const hasList = content.includes("{{freshrss:list:");
+			if (!hasStandard && !hasLabel && !hasList) return;
+
+			const newContent = await this.replaceVariablesInContent(content);
+			if (newContent !== content) {
+				await this.app.vault.modify(file, newContent);
+				new Notice("Expanded FreshRSS template variable(s)");
+			}
+		} catch (error) {
+			console.error("FreshRSS template expansion error:", error);
+		}
+	}
 
 	private async handleFileCreate(file: TFile) {
 		const folderPath = this.settings.dailyNoteFolder;
