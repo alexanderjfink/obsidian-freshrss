@@ -77,9 +77,9 @@ export class TemplateEngine {
 	}
 
 	/** Format a list of articles. */
-	formatArticles(articles: FreshRSSArticle[]): string {
+	formatArticles(articles: FreshRSSArticle[], emptyMessage = "*No articles found.*"): string {
 		if (articles.length === 0) {
-			return "*No articles found.*";
+			return emptyMessage;
 		}
 		return articles.map((a) => this.formatArticle(a)).join("\n");
 	}

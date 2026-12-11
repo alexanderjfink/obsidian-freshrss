@@ -53,6 +53,7 @@ export default class FreshRSSPlugin extends Plugin {
 	private lastRefresh: Record<string, number> = {}; // notePath -> epoch ms
 	private autoRefreshTimer: number | null = null;
 	private labelListCache: Map<string, string> = new Map();
+	private processing = new Set<string>(); // paths with a fetch/expand in flight
 
 	async onload() {
 		await this.loadSettings();
@@ -314,7 +315,13 @@ export default class FreshRSSPlugin extends Plugin {
 	private async insertArticles(editor: Editor, filter: ArticleFilter) {
 		try {
 			const articles = await this.fetchArticles(filter);
-			const formatted = this.templateEngine.formatArticles(articles);
+			const emptyMsg =
+				filter === "starred-new"
+					? "*Nothing new starred since the last pull.*"
+					: filter === "starred-backlog"
+						? "*No previously pulled starred articles yet — pull 'starred' or 'starred-new' once to populate the backlog.*"
+						: "*No articles found.*";
+			const formatted = this.templateEngine.formatArticles(articles, emptyMsg);
 			editor.replaceSelection(formatted + "\n");
 			new Notice(
 				`Inserted ${articles.length} article(s) from FreshRSS (${filter})`
@@ -637,6 +644,12 @@ export default class FreshRSSPlugin extends Plugin {
 	 */
 	private async expandTemplatesInOpenedFile(file: TFile): Promise<void> {
 		if (this.isProtectedNote(file)) return;
+		// If any handler is working on this note, stand down entirely.
+		if (this.processing.has(file.path)) return;
+		// Brand-new notes (< 10 s old) belong to the create handler; opening
+		// one should not trigger a competing fetch (v1.4.2 race bug).
+		if (Date.now() - file.stat.mtime < 10_000) return;
+		this.processing.add(file.path);
 		try {
 			const content = await this.app.vault.read(file);
 			const hasStandard = this.templateEngine.findVariables(content).length > 0;
@@ -651,19 +664,24 @@ export default class FreshRSSPlugin extends Plugin {
 			}
 		} catch (error) {
 			console.error("FreshRSS template expansion error:", error);
+		} finally {
+			this.processing.delete(file.path);
 		}
 	}
 
 	private async handleFileCreate(file: TFile) {
-		const folderPath = this.settings.dailyNoteFolder;
-		if (!folderPath) return;
-
-		const normalizedFolder = folderPath.replace(/\/+$/, "");
-		if (!file.path.startsWith(normalizedFolder + "/")) return;
-
-		await new Promise((resolve) => setTimeout(resolve, 500));
-
+		// Single-owner rule: only the create handler processes brand-new notes.
+		if (this.processing.has(file.path)) return;
+		this.processing.add(file.path);
 		try {
+			const folderPath = this.settings.dailyNoteFolder;
+			if (!folderPath) return;
+
+			const normalizedFolder = folderPath.replace(/\/+$/, "");
+			if (!file.path.startsWith(normalizedFolder + "/")) return;
+
+			await new Promise((resolve) => setTimeout(resolve, 500));
+
 			const content = await this.app.vault.read(file);
 			const hasStandard = this.templateEngine.findVariables(content).length > 0;
 			const hasLabel = content.includes("{{freshrss:label:");
@@ -677,6 +695,8 @@ export default class FreshRSSPlugin extends Plugin {
 			}
 		} catch (error) {
 			console.error("FreshRSS file processing error:", error);
+		} finally {
+			this.processing.delete(file.path);
 		}
 	}
 
@@ -703,7 +723,13 @@ export default class FreshRSSPlugin extends Plugin {
 		for (const variable of sorted) {
 			try {
 				const articles = await this.fetchArticles(variable.type);
-				const formatted = this.templateEngine.formatArticles(articles);
+				const emptyMsg =
+					variable.type === "starred-new"
+						? "*Nothing new starred since the last pull.*"
+						: variable.type === "starred-backlog"
+							? "*No previously pulled starred articles yet.*"
+							: "*No articles found.*";
+				const formatted = this.templateEngine.formatArticles(articles, emptyMsg);
 				result = result.slice(0, variable.start) + formatted + result.slice(variable.end);
 			} catch (error) {
 				const errorMessage = `<!-- FreshRSS error: ${error?.message || "Unknown error"} -->`;
