@@ -169,6 +169,16 @@ export default class FreshRSSPlugin extends Plugin {
 			})
 		);
 
+		// Template inserted into an EXISTING note (Core Templates, Templater,
+		// paste): fires 'modify', not 'create' or 'file-open'. Debounced.
+		this.registerEvent(
+			this.app.vault.on("modify", (file) => {
+				if (file instanceof TFile && file.extension === "md") {
+					this.scheduleExpandOnModify(file);
+				}
+			})
+		);
+
 		this.setupAutoRefresh();
 
 		console.log("FreshRSS plugin loaded");
@@ -179,6 +189,10 @@ export default class FreshRSSPlugin extends Plugin {
 			window.clearInterval(this.autoRefreshTimer);
 			this.autoRefreshTimer = null;
 		}
+		for (const timer of this.modifyDebounceTimers.values()) {
+			window.clearTimeout(timer);
+		}
+		this.modifyDebounceTimers.clear();
 		console.log("FreshRSS plugin unloaded");
 	}
 
@@ -646,9 +660,6 @@ export default class FreshRSSPlugin extends Plugin {
 		if (this.isProtectedNote(file)) return;
 		// If any handler is working on this note, stand down entirely.
 		if (this.processing.has(file.path)) return;
-		// Brand-new notes (< 10 s old) belong to the create handler; opening
-		// one should not trigger a competing fetch (v1.4.2 race bug).
-		if (Date.now() - file.stat.mtime < 10_000) return;
 		this.processing.add(file.path);
 		try {
 			const content = await this.app.vault.read(file);
@@ -667,6 +678,59 @@ export default class FreshRSSPlugin extends Plugin {
 		} finally {
 			this.processing.delete(file.path);
 		}
+	}
+
+	/**
+	 * Debounced expansion on note modification. This is the path that
+	 * actually matches "I inserted a template into my note": template
+	 * insertion (Core Templates, Templater, paste) modifies an EXISTING
+	 * note, which fires neither 'create' nor 'file-open'. Debounce lets the
+	 * editor settle; idempotence comes free because after expansion no raw
+	 * {{freshrss:...}} variables remain, so our own writes re-trigger nothing.
+	 */
+	private modifyDebounceTimers: Map<string, number> = new Map();
+
+	private scheduleExpandOnModify(file: TFile): void {
+		if (this.isProtectedNote(file)) return;
+		const path = file.path;
+
+		const existing = this.modifyDebounceTimers.get(path);
+		if (existing !== undefined) {
+			window.clearTimeout(existing);
+		}
+
+		const timer = window.setTimeout(async () => {
+			this.modifyDebounceTimers.delete(path);
+			if (this.processing.has(path)) return; // another handler owns it
+
+			// Only act if raw variables are actually present
+			try {
+				const content = await this.app.vault.read(file);
+				const hasRaw =
+					this.templateEngine.findVariables(content).length > 0 ||
+					content.includes("{{freshrss:label:") ||
+					content.includes("{{freshrss:list:");
+				if (!hasRaw) return;
+			} catch {
+				return;
+			}
+
+			this.processing.add(path);
+			try {
+				const content = await this.app.vault.read(file);
+				const newContent = await this.replaceVariablesInContent(content);
+				if (newContent !== content) {
+					await this.app.vault.modify(file, newContent);
+					new Notice("Expanded FreshRSS template variable(s)");
+				}
+			} catch (error) {
+				console.error("FreshRSS template expansion error:", error);
+			} finally {
+				this.processing.delete(path);
+			}
+		}, 1200);
+
+		this.modifyDebounceTimers.set(path, timer);
 	}
 
 	private async handleFileCreate(file: TFile) {
