@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-freshrss",
-	"version": "1.4.4",
+	"version": "1.4.5",
 	"description": "Bridge FreshRSS starred articles into Obsidian notes via template variables",
 	"main": "main.js",
 	"scripts": {
