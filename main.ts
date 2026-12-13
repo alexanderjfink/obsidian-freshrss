@@ -270,7 +270,17 @@ export default class FreshRSSPlugin extends Plugin {
 		}
 	}
 
-	private async fetchArticles(filter: ArticleFilter): Promise<FreshRSSArticle[]> {
+	/**
+	 * Fetch articles for a filter.
+	 * consume=false → read-only preview (commands): no ledger updates,
+	 * no unstar-after-pull. consume=true → template pipeline: marks seen
+	 * and (optionally) removes stars. This keeps manual command testing
+	 * from starving the daily-note pipeline.
+	 */
+	private async fetchArticles(
+		filter: ArticleFilter,
+		consume = true
+	): Promise<FreshRSSArticle[]> {
 		const client = this.getClient();
 		const limit = Math.min(this.settings.articleLimit, 1000);
 
@@ -298,7 +308,7 @@ export default class FreshRSSPlugin extends Plugin {
 				throw new Error(`Unknown filter: ${filter}`);
 		}
 
-		if (filter === "starred" || filter === "starred-new") {
+		if (consume && (filter === "starred" || filter === "starred-new")) {
 			for (const a of articles) {
 				if (!(a.id in this.seen.seenIds)) {
 					this.seen.seenIds[a.id] = Date.now();
@@ -308,6 +318,7 @@ export default class FreshRSSPlugin extends Plugin {
 		}
 
 		if (
+			consume &&
 			this.settings.unstarAfterPull &&
 			(filter === "starred" || filter === "starred-new") &&
 			articles.length > 0
@@ -328,7 +339,9 @@ export default class FreshRSSPlugin extends Plugin {
 	}
 	private async insertArticles(editor: Editor, filter: ArticleFilter) {
 		try {
-			const articles = await this.fetchArticles(filter);
+			// Commands are read-only previews: do NOT consume the ledger or
+			// unstar, so manual testing never starves the daily-note pipeline.
+			const articles = await this.fetchArticles(filter, false);
 			const emptyMsg =
 				filter === "starred-new"
 					? "*Nothing new starred since the last pull.*"
@@ -787,12 +800,18 @@ export default class FreshRSSPlugin extends Plugin {
 		for (const variable of sorted) {
 			try {
 				const articles = await this.fetchArticles(variable.type);
-				const emptyMsg =
-					variable.type === "starred-new"
-						? "*Nothing new starred since the last pull.*"
-						: variable.type === "starred-backlog"
-							? "*No previously pulled starred articles yet.*"
-							: "*No articles found.*";
+				let emptyMsg = "*No articles found.*";
+				if (articles.length === 0 && variable.type === "starred-new") {
+					// Distinguish "nothing starred" from "consumed by an earlier pull"
+					const client = this.getClient();
+					const totalStarred = (await client.getStarred(1000)).length;
+					emptyMsg =
+						totalStarred > 0
+							? `*Nothing new — ${totalStarred} starred article(s) were already pulled earlier.*`
+							: "*Nothing new starred since the last pull.*";
+				} else if (variable.type === "starred-backlog") {
+					emptyMsg = "*No previously pulled starred articles yet.*";
+				}
 				const formatted = this.templateEngine.formatArticles(articles, emptyMsg);
 				result = result.slice(0, variable.start) + formatted + result.slice(variable.end);
 			} catch (error) {
