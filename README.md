@@ -15,7 +15,9 @@ Companion to [obsidian-ttrss](https://github.com/alexanderjfink/obsidian-ttrss),
 
 ## How "starred since last pull" works
 
-FreshRSS does not store *when* you starred an article (its Google Reader API only exposes crawl and publication dates), so date-window filters like "starred yesterday" aren't reliably possible. Instead, this plugin keeps a local `seen-ids.json` ledger of every starred article it has pulled. `{{freshrss:starred-new}}` returns starred articles not yet in that ledger — i.e. what you starred since the last successful pull. In a daily-note cadence, that is effectively "what I actually read yesterday." The ledger lives in the plugin's data folder and survives restarts.
+FreshRSS does not store *when* you starred an article (its Google Reader API only exposes crawl and publication dates), so date-window filters like "starred yesterday" aren't reliably possible. Instead, this plugin keeps a local ledger of every starred article it has pulled (stored in the plugin's `data.json`). `{{freshrss:starred-new}}` returns starred articles not yet in that ledger — i.e. what you starred since the last successful pull. In a daily-note cadence, that is effectively "what I actually read yesterday." The ledger survives restarts. All variables in a note are evaluated against the same ledger snapshot, then the ledger is updated once, so `{{freshrss:starred-new}}` and `{{freshrss:starred-backlog}}` in the same note never overlap.
+
+Template files are never expanded automatically: the core Templates folder, Templater's template folder, the core Daily Notes template file, and any folders listed under **Protected folders** in settings are skipped.
 
 ## Requirements
 
@@ -44,6 +46,7 @@ Open **Settings → FreshRSS Bridge** and configure:
 - **Article template** — e.g. `- [{{title}}]({{url}})`
 - **Unstar after pull** — optional; consumes stars so the starred queue doubles as your "to log" inbox
 - **Periodic Notes folder** — e.g. `Daily Notes/`, if you want template variables auto-processed when daily notes are created
+- **Protected folders** — template folders to leave untouched by automatic expansion (one path per line)
 
 Use the **test button** next to the API password field to verify connectivity with detailed diagnostics.
 

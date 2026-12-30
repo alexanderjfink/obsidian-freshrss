@@ -14,10 +14,6 @@ import {
 	LabelMapping,
 } from "./settings";
 
-interface SeenState {
-	seenIds: Record<string, number>; // hex id -> epoch ms when first pulled
-}
-
 const LABEL_VAR_REGEX = /\{\{freshrss:label:([^}]+)\}\}/g;
 
 /**
@@ -48,7 +44,6 @@ export default class FreshRSSPlugin extends Plugin {
 	settings: FreshRSSPluginSettings;
 	private client: FreshRSSClient | null = null;
 	private templateEngine: TemplateEngine;
-	private seen: SeenState = { seenIds: {} };
 	availableLabels: string[] = [];
 	private lastRefresh: Record<string, number> = {}; // notePath -> epoch ms
 	private autoRefreshTimer: number | null = null;
@@ -57,7 +52,7 @@ export default class FreshRSSPlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
-		await this.loadSeenState();
+		await this.migrateLegacySeenState();
 		this.templateEngine = new TemplateEngine(this.settings.articleTemplate);
 
 		this.addSettingTab(new FreshRSSSettingTab(this.app, this));
@@ -202,6 +197,19 @@ export default class FreshRSSPlugin extends Plugin {
 		if (!Array.isArray(this.settings.labelMappings)) {
 			this.settings.labelMappings = [];
 		}
+		if (!Array.isArray(this.settings.excludedFolders)) {
+			this.settings.excludedFolders = [];
+		}
+		if (
+			!this.settings.seenIds ||
+			typeof this.settings.seenIds !== "object" ||
+			Array.isArray(this.settings.seenIds)
+		) {
+			this.settings.seenIds = {};
+		} else {
+			// Copy so mutating the ledger never touches DEFAULT_SETTINGS
+			this.settings.seenIds = { ...this.settings.seenIds };
+		}
 		this.templateEngine = new TemplateEngine(this.settings.articleTemplate);
 		this.client = null;
 	}
@@ -213,28 +221,49 @@ export default class FreshRSSPlugin extends Plugin {
 	}
 
 	// ---- seen-state persistence ----
+	//
+	// The ledger of pulled starred article IDs now lives inside the plugin's
+	// regular data.json (settings.seenIds), which Obsidian loads/saves
+	// reliably on every platform. Older versions wrote a separate
+	// <plugin dir>/seen-ids.json; migrate it once on load so an existing
+	// backlog is not lost (which used to make every pull look "new" again).
 
-	private async loadSeenState() {
+	private async migrateLegacySeenState() {
+		const dir = this.manifest.dir;
+		if (!dir) return;
+		const adapter = this.app.vault.adapter;
+		const path = `${dir}/seen-ids.json`;
 		try {
-			const adapter = this.app.vault.adapter;
-			const path = `${this.manifest.dir}/seen-ids.json`;
-			if (await adapter.exists(path)) {
-				const raw = JSON.parse(await adapter.read(path));
-				this.seen = { seenIds: raw.seenIds || {} };
+			if (!(await adapter.exists(path))) return;
+			const raw = JSON.parse(await adapter.read(path));
+			const legacy = raw?.seenIds;
+			if (legacy && typeof legacy === "object" && !Array.isArray(legacy)) {
+				let changed = false;
+				for (const [id, ts] of Object.entries(legacy)) {
+					if (!(id in this.settings.seenIds)) {
+						this.settings.seenIds[id] =
+							typeof ts === "number" ? ts : Date.now();
+						changed = true;
+					}
+				}
+				if (changed) await this.persistLedger();
 			}
+			// Migration is complete; remove the old file so it cannot be
+			// read again after future ledger changes.
+			await adapter.remove(path);
 		} catch (error) {
-			console.warn("FreshRSS plugin: could not load seen-ids.json, starting fresh");
-			this.seen = { seenIds: {} };
+			console.warn(
+				"FreshRSS plugin: could not migrate legacy seen-ids.json",
+				error
+			);
 		}
 	}
 
-	private async saveSeenState() {
+	private async persistLedger() {
 		try {
-			const adapter = this.app.vault.adapter;
-			const path = `${this.manifest.dir}/seen-ids.json`;
-			await adapter.write(path, JSON.stringify(this.seen));
+			await this.saveData(this.settings);
 		} catch (error) {
-			console.error("FreshRSS plugin: could not save seen-ids.json", error);
+			console.error("FreshRSS plugin: could not save seen ledger", error);
 		}
 	}
 
@@ -271,64 +300,56 @@ export default class FreshRSSPlugin extends Plugin {
 	}
 
 	/**
-	 * Fetch articles for a filter.
-	 * consume=false → read-only preview (commands): no ledger updates,
-	 * no unstar-after-pull. consume=true → template pipeline: marks seen
-	 * and (optionally) removes stars. This keeps manual command testing
-	 * from starving the daily-note pipeline.
+	 * Fetch articles for a filter against a snapshot of the seen ledger.
+	 * Read-only: commands preview without side effects, and the template
+	 * pipeline commits ledger updates once after formatting *all* variables
+	 * in the note. Evaluating against a snapshot prevents one variable (e.g.
+	 * {{freshrss:starred-new}}) from consuming the article set before another
+	 * variable (e.g. {{freshrss:starred-backlog}}) in the same note runs.
 	 */
 	private async fetchArticles(
 		filter: ArticleFilter,
-		consume = true
+		snapshot: Record<string, number> = this.settings.seenIds
 	): Promise<FreshRSSArticle[]> {
 		const client = this.getClient();
 		const limit = Math.min(this.settings.articleLimit, 1000);
 
-		let articles: FreshRSSArticle[];
-
 		switch (filter) {
 			case "starred":
-				articles = await client.getStarred(limit);
-				break;
+				return await client.getStarred(limit);
 			case "starred-new": {
 				const starred = await client.getStarred(limit);
-				const before = { ...this.seen.seenIds };
-				articles = starred.filter((a) => !(a.id in before));
-				break;
+				return starred.filter((a) => !(a.id in snapshot));
 			}
 			case "starred-backlog": {
 				const starred = await client.getStarred(limit);
-				articles = starred.filter((a) => a.id in this.seen.seenIds);
-				break;
+				return starred.filter((a) => a.id in snapshot);
 			}
 			case "unread":
-				articles = await client.getUnread(limit);
-				break;
+				return await client.getUnread(limit);
 			default:
 				throw new Error(`Unknown filter: ${filter}`);
 		}
+	}
 
-		if (consume && (filter === "starred" || filter === "starred-new")) {
-			for (const a of articles) {
-				if (!(a.id in this.seen.seenIds)) {
-					this.seen.seenIds[a.id] = Date.now();
-				}
+	/** Record pulled articles in the ledger and optionally remove their stars. */
+	private async commitPulls(articles: FreshRSSArticle[]): Promise<void> {
+		let changed = false;
+		for (const a of articles) {
+			if (!(a.id in this.settings.seenIds)) {
+				this.settings.seenIds[a.id] = Date.now();
+				changed = true;
 			}
-			await this.saveSeenState();
 		}
-
-		if (
-			consume &&
-			this.settings.unstarAfterPull &&
-			(filter === "starred" || filter === "starred-new") &&
-			articles.length > 0
-		) {
+		if (changed) {
+			await this.persistLedger();
+		}
+		if (this.settings.unstarAfterPull && articles.length > 0) {
+			const client = this.getClient();
 			for (const a of articles) {
 				await client.removeStar(a.id);
 			}
 		}
-
-		return articles;
 	}
 
 	/** Fetch all articles for a given label (no seen-tracking: lists are idempotent rewrites). */
@@ -341,7 +362,7 @@ export default class FreshRSSPlugin extends Plugin {
 		try {
 			// Commands are read-only previews: do NOT consume the ledger or
 			// unstar, so manual testing never starves the daily-note pipeline.
-			const articles = await this.fetchArticles(filter, false);
+			const articles = await this.fetchArticles(filter);
 			const emptyMsg =
 				filter === "starred-new"
 					? "*Nothing new starred since the last pull.*"
@@ -647,18 +668,45 @@ export default class FreshRSSPlugin extends Plugin {
 	private isProtectedNote(file: TFile): boolean {
 		const path = file.path;
 
+		const protectedFolders: string[] = [];
+
 		// Core Templates plugin folder
 		const templatesPlugin = (this.app as any).internalPlugins?.plugins?.templates;
 		const templatesFolder = templatesPlugin?.instance?.options?.folder;
 		if (typeof templatesFolder === "string" && templatesFolder.trim() !== "") {
-			if (path.startsWith(templatesFolder.replace(/\/+$/, "") + "/")) return true;
+			protectedFolders.push(templatesFolder.trim());
 		}
-		// Note: "templates" (default folder name) is protected below regardless.
+		// Core Templates defaults to a root "Templates" folder; protect it
+		// even when the plugin has not been configured explicitly.
+		protectedFolders.push("Templates", "templates");
+
+		// Templater template folder, if the plugin is installed
+		const templaterFolder = (this.app as any).plugins?.plugins?.[
+			"templater-obsidian"
+		]?.settings?.templates_folder;
+		if (
+			typeof templaterFolder === "string" &&
+			templaterFolder.trim() !== ""
+		) {
+			protectedFolders.push(templaterFolder.trim());
+		}
+
+		// Core Daily Notes template file, if configured
+		const dailyTemplate = (this.app as any).internalPlugins?.plugins?.[
+			"daily-notes"
+		]?.instance?.options?.template;
+		if (typeof dailyTemplate === "string" && dailyTemplate.trim() !== "") {
+			const normalized = dailyTemplate.trim().replace(/^\/+/, "");
+			if (path === normalized || path === `${normalized}.md`) return true;
+		}
 
 		// User-configured exclusions
-		for (const folder of this.settings.excludedFolders) {
-			const normalized = (folder || "").replace(/\/+$/, "");
-			if (normalized && path.startsWith(normalized + "/")) return true;
+		protectedFolders.push(...(this.settings.excludedFolders || []));
+
+		for (const folder of protectedFolders) {
+			const normalized = (folder || "").trim().replace(/^\/+|\/+$/g, "");
+			if (!normalized) continue;
+			if (path === normalized || path.startsWith(normalized + "/")) return true;
 		}
 		return false;
 	}
@@ -748,6 +796,7 @@ export default class FreshRSSPlugin extends Plugin {
 
 	private async handleFileCreate(file: TFile) {
 		// Single-owner rule: only the create handler processes brand-new notes.
+		if (this.isProtectedNote(file)) return;
 		if (this.processing.has(file.path)) return;
 		this.processing.add(file.path);
 		try {
@@ -762,8 +811,9 @@ export default class FreshRSSPlugin extends Plugin {
 			const content = await this.app.vault.read(file);
 			const hasStandard = this.templateEngine.findVariables(content).length > 0;
 			const hasLabel = content.includes("{{freshrss:label:");
+			const hasList = content.includes("{{freshrss:list:");
 
-			if (!hasStandard && !hasLabel) return;
+			if (!hasStandard && !hasLabel && !hasList) return;
 
 			const newContent = await this.replaceVariablesInContent(content);
 			if (newContent !== content) {
@@ -792,14 +842,20 @@ export default class FreshRSSPlugin extends Plugin {
 	}
 
 	private async replaceVariablesInContent(content: string): Promise<string> {
-		// 1. Standard filters
+		// 1. Standard filters. Freeze the ledger for the whole note, then
+		// commit once after every variable has been formatted.
+		const snapshot = { ...this.settings.seenIds };
+		const pulled: Map<string, FreshRSSArticle> = new Map();
 		const variables = this.templateEngine.findVariables(content);
 		let result = content;
 
-		const sorted = [...variables].sort((a, b) => b.start - a.start);
-		for (const variable of sorted) {
+		// Later offsets first so earlier replacements do not shift indices.
+		for (const variable of [...variables].sort((a, b) => b.start - a.start)) {
 			try {
-				const articles = await this.fetchArticles(variable.type);
+				const articles = await this.fetchArticles(variable.type, snapshot);
+				if (variable.type === "starred" || variable.type === "starred-new") {
+					for (const a of articles) pulled.set(a.id, a);
+				}
 				let emptyMsg = "*No articles found.*";
 				if (articles.length === 0 && variable.type === "starred-new") {
 					// Distinguish "nothing starred" from "consumed by an earlier pull"
@@ -819,6 +875,7 @@ export default class FreshRSSPlugin extends Plugin {
 				result = result.slice(0, variable.start) + errorMessage + result.slice(variable.end);
 			}
 		}
+		await this.commitPulls([...pulled.values()]);
 
 		// 2. Label variables {{freshrss:label:<Name>}}
 		const labelMatches: { start: number; end: number; label: string }[] = [];

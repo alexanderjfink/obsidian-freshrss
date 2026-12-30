@@ -1,11 +1,10 @@
 import fs from "fs";
 
-const { version, minAppVersion } = JSON.parse(
-	fs.readFileSync("package.json", "utf8")
-);
+const { version } = JSON.parse(fs.readFileSync("package.json", "utf8"));
 
 // Update manifest.json (Obsidian's source of truth for the plugin version)
 const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+const minAppVersion = manifest.minAppVersion;
 manifest.version = version;
 fs.writeFileSync("manifest.json", JSON.stringify(manifest, null, "\t") + "\n");
 

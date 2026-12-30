@@ -22,6 +22,7 @@ export interface FreshRSSPluginSettings {
 	openCooldownMinutes: number;
 	autoRefreshIntervalMinutes: number; // 0 = off
 	excludedFolders: string[]; // never expand variables / manage lists in these
+	seenIds: Record<string, number>; // ledger of pulled starred article IDs
 }
 
 export const DEFAULT_SETTINGS: FreshRSSPluginSettings = {
@@ -39,6 +40,7 @@ export const DEFAULT_SETTINGS: FreshRSSPluginSettings = {
 	openCooldownMinutes: 5,
 	autoRefreshIntervalMinutes: 0,
 	excludedFolders: [],
+	seenIds: {},
 };
 
 export class FreshRSSSettingTab extends PluginSettingTab {
@@ -139,7 +141,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Article template")
 			.setDesc(
-				"Template for each article. Variables: {{title}}, {{url}}, {{feedTitle}}, {{publishedDate}}, {{starredDate}}, {{excerpt}}"
+				"Template for each article. Variables: {{title}}, {{url}}, {{feedTitle}}, {{publishedDate}}, {{crawledDate}}, {{excerpt}}"
 			)
 			.addTextArea((text) =>
 				text
@@ -188,6 +190,24 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.dailyNoteFolder)
 					.onChange(async (value) => {
 						this.plugin.settings.dailyNoteFolder = value;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("Protected folders")
+			.setDesc(
+				"One folder path per line. Notes in these folders are never modified automatically — use this for template folders (Templater, Periodic Notes, etc.). The core Templates folder is protected automatically."
+			)
+			.addTextArea((text) =>
+				text
+					.setPlaceholder("Templates/\nMeta/Templates/")
+					.setValue((this.plugin.settings.excludedFolders || []).join("\n"))
+					.onChange(async (value) => {
+						this.plugin.settings.excludedFolders = value
+							.split(/\r?\n/)
+							.map((line) => line.trim())
+							.filter((line) => line.length > 0);
 						await this.plugin.saveSettings();
 					})
 			);
