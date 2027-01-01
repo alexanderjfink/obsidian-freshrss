@@ -8,14 +8,14 @@ Companion to [obsidian-ttrss](https://github.com/alexanderjfink/obsidian-ttrss),
 
 - `{{freshrss:starred}}` — everything currently starred
 - `{{freshrss:starred-new}}` — starred since the last pull (the daily "actually read" log)
-- `{{freshrss:starred-backlog}}` — starred articles already pulled before
+- `{{freshrss:starred-backlog}}` — backlog of starred articles not yet pulled since the last pull
 - `{{freshrss:unread}}` — all currently unread articles
 - Optional **unstar-after-pull**: after pulling, the star is removed from FreshRSS, turning the star into a one-shot "log this to Obsidian" gesture in Capy Reader.
 - Test-connection button right in the settings tab, with actionable error messages.
 
 ## How "starred since last pull" works
 
-FreshRSS does not store *when* you starred an article (its Google Reader API only exposes crawl and publication dates), so date-window filters like "starred yesterday" aren't reliably possible. Instead, this plugin keeps a local ledger of every starred article it has pulled (stored in the plugin's `data.json`). `{{freshrss:starred-new}}` returns starred articles not yet in that ledger — i.e. what you starred since the last successful pull. In a daily-note cadence, that is effectively "what I actually read yesterday." The ledger survives restarts. All variables in a note are evaluated against the same ledger snapshot, then the ledger is updated once, so `{{freshrss:starred-new}}` and `{{freshrss:starred-backlog}}` in the same note never overlap.
+FreshRSS does not store *when* you starred an article (its Google Reader API only exposes crawl and publication dates), so date-window filters like "starred yesterday" aren't reliably possible. Instead, this plugin keeps a local ledger of every starred article it has pulled (stored in the plugin's `data.json`). `{{freshrss:starred-new}}` and `{{freshrss:starred-backlog}}` return starred articles not yet in that ledger — i.e. the backlog of what you starred since the last successful pull. In a daily-note cadence, that is effectively "what I actually read yesterday." The ledger survives restarts. All variables in a note are evaluated against the same ledger snapshot, then the ledger is updated once, so including both does not double-consume the ledger.
 
 Template files are never expanded automatically: the core Templates folder, Templater's template folder, the core Daily Notes template file, and any folders listed under **Protected folders** in settings are skipped.
 
@@ -58,7 +58,7 @@ Use these in your Core Templates or Periodic Notes templates:
 | --- | --- |
 | `{{freshrss:starred}}` | All currently starred articles |
 | `{{freshrss:starred-new}}` | Starred since the last pull |
-| `{{freshrss:starred-backlog}}` | Starred articles pulled previously |
+| `{{freshrss:starred-backlog}}` | Backlog of starred articles since the last pull |
 | `{{freshrss:unread}}` | All unread articles |
 
 ### Article Template Variables

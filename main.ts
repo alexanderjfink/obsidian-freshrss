@@ -78,7 +78,7 @@ export default class FreshRSSPlugin extends Plugin {
 
 		this.addCommand({
 			id: "insert-starred-backlog",
-			name: "Insert starred backlog (already pulled before)",
+			name: "Insert starred backlog (since last pull)",
 			editorCallback: (editor: Editor, view: MarkdownView) => {
 				this.insertArticles(editor, "starred-backlog");
 			},
@@ -303,9 +303,8 @@ export default class FreshRSSPlugin extends Plugin {
 	 * Fetch articles for a filter against a snapshot of the seen ledger.
 	 * Read-only: commands preview without side effects, and the template
 	 * pipeline commits ledger updates once after formatting *all* variables
-	 * in the note. Evaluating against a snapshot prevents one variable (e.g.
-	 * {{freshrss:starred-new}}) from consuming the article set before another
-	 * variable (e.g. {{freshrss:starred-backlog}}) in the same note runs.
+	 * in the note. "starred-new" and "starred-backlog" both return the
+	 * backlog of starred articles not yet pulled since the last pull.
 	 */
 	private async fetchArticles(
 		filter: ArticleFilter,
@@ -317,13 +316,10 @@ export default class FreshRSSPlugin extends Plugin {
 		switch (filter) {
 			case "starred":
 				return await client.getStarred(limit);
-			case "starred-new": {
-				const starred = await client.getStarred(limit);
-				return starred.filter((a) => !(a.id in snapshot));
-			}
+			case "starred-new":
 			case "starred-backlog": {
 				const starred = await client.getStarred(limit);
-				return starred.filter((a) => a.id in snapshot);
+				return starred.filter((a) => !(a.id in snapshot));
 			}
 			case "unread":
 				return await client.getUnread(limit);
@@ -364,11 +360,9 @@ export default class FreshRSSPlugin extends Plugin {
 			// unstar, so manual testing never starves the daily-note pipeline.
 			const articles = await this.fetchArticles(filter);
 			const emptyMsg =
-				filter === "starred-new"
+				filter === "starred-new" || filter === "starred-backlog"
 					? "*Nothing new starred since the last pull.*"
-					: filter === "starred-backlog"
-						? "*No previously pulled starred articles yet — pull 'starred' or 'starred-new' once to populate the backlog.*"
-						: "*No articles found.*";
+					: "*No articles found.*";
 			const formatted = this.templateEngine.formatArticles(articles, emptyMsg);
 			editor.replaceSelection(formatted + "\n");
 			new Notice(
@@ -853,11 +847,19 @@ export default class FreshRSSPlugin extends Plugin {
 		for (const variable of [...variables].sort((a, b) => b.start - a.start)) {
 			try {
 				const articles = await this.fetchArticles(variable.type, snapshot);
-				if (variable.type === "starred" || variable.type === "starred-new") {
+				if (
+					variable.type === "starred" ||
+					variable.type === "starred-new" ||
+					variable.type === "starred-backlog"
+				) {
 					for (const a of articles) pulled.set(a.id, a);
 				}
 				let emptyMsg = "*No articles found.*";
-				if (articles.length === 0 && variable.type === "starred-new") {
+				if (
+					articles.length === 0 &&
+					(variable.type === "starred-new" ||
+						variable.type === "starred-backlog")
+				) {
 					// Distinguish "nothing starred" from "consumed by an earlier pull"
 					const client = this.getClient();
 					const totalStarred = (await client.getStarred(1000)).length;
@@ -865,8 +867,6 @@ export default class FreshRSSPlugin extends Plugin {
 						totalStarred > 0
 							? `*Nothing new — ${totalStarred} starred article(s) were already pulled earlier.*`
 							: "*Nothing new starred since the last pull.*";
-				} else if (variable.type === "starred-backlog") {
-					emptyMsg = "*No previously pulled starred articles yet.*";
 				}
 				const formatted = this.templateEngine.formatArticles(articles, emptyMsg);
 				result = result.slice(0, variable.start) + formatted + result.slice(variable.end);

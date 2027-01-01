@@ -221,7 +221,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 		[
 			"{{freshrss:starred}} — Everything currently starred",
 			"{{freshrss:starred-new}} — Starred since the last pull (the daily 'actually read' log)",
-			"{{freshrss:starred-backlog}} — Starred articles already pulled before",
+			"{{freshrss:starred-backlog}} — Backlog of starred articles not yet pulled since the last pull",
 			"{{freshrss:unread}} — All currently unread articles",
 			"{{freshrss:list:<Label>}} — Managed running list for a label: place it anywhere in a note; it anchors a self-updating section there",
 			"{{freshrss:label:<Label>}} — One-off insertion of all articles with that label (not auto-updating)",

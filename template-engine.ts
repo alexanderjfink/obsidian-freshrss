@@ -5,7 +5,7 @@ import { FreshRSSArticle } from "./freshrss-client";
  *  - "starred" filters below are based on CRAWL time (when FreshRSS fetched
  *    the article), used only for rough ordering/tiling of the starred backlog.
  *  - True "what did I star since last time" is handled by the plugin main.ts
- *    via the seen-IDs tracker and the "starred-new" filter.
+ *    via the seen-IDs tracker and the "starred-new"/"starred-backlog" filters.
  */
 export type ArticleFilter =
 	| "starred"
