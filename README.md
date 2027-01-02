@@ -15,7 +15,7 @@ Companion to [obsidian-ttrss](https://github.com/alexanderjfink/obsidian-ttrss),
 
 ## How "starred since last pull" works
 
-FreshRSS does not store *when* you starred an article (its Google Reader API only exposes crawl and publication dates), so date-window filters like "starred yesterday" aren't reliably possible. Instead, this plugin keeps a local ledger of every starred article it has pulled (stored in the plugin's `data.json`). `{{freshrss:starred-new}}` and `{{freshrss:starred-backlog}}` return starred articles not yet in that ledger — i.e. the backlog of what you starred since the last successful pull. In a daily-note cadence, that is effectively "what I actually read yesterday." The ledger survives restarts. All variables in a note are evaluated against the same ledger snapshot, then the ledger is updated once, so including both does not double-consume the ledger.
+FreshRSS does not store *when* you starred an article (its Google Reader API only exposes crawl and publication dates), so date-window filters like "starred yesterday" aren't reliably possible. Instead, this plugin keeps a local ledger of every starred article it has pulled (stored in the plugin's `data.json`). `{{freshrss:starred-new}}` and `{{freshrss:starred-backlog}}` return starred articles not yet in that ledger — i.e. the backlog of what you starred since the last successful pull. In a daily-note cadence, that is effectively "what I actually read yesterday." The ledger survives restarts. The starred feed is ordered by FreshRSS crawl time rather than star time, so the plugin scans up to 1000 starred items before filtering to unpulled ones (then caps the list at the configured article limit). `{{freshrss:starred}}` is a read-only view and does not mark anything as pulled; only `starred-new`/`starred-backlog` update the ledger. If you need to pull old starred articles again, run the **Reset pulled-stars ledger** command. All variables in a note are evaluated against the same ledger snapshot, then the ledger is updated once, so including both does not double-consume the ledger.
 
 Template files are never expanded automatically: the core Templates folder, Templater's template folder, the core Daily Notes template file, and any folders listed under **Protected folders** in settings are skipped.
 
@@ -91,6 +91,7 @@ Open the Command Palette (`Cmd/Ctrl+P`) and type "FreshRSS":
 - Insert starred backlog
 - Insert unread articles
 - Test FreshRSS connection
+- Reset pulled-stars ledger (re-allow starred articles)
 
 ## Notes
 

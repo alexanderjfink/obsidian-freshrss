@@ -126,7 +126,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("Article limit")
-			.setDesc("Maximum number of starred articles to fetch (max 1000)")
+			.setDesc("Maximum number of starred articles to list (max 1000); the starred stream is scanned up to 1000 articles before filtering")
 			.addSlider((slider) =>
 				slider
 					.setLimits(1, 1000, 5)

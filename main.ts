@@ -85,6 +85,19 @@ export default class FreshRSSPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: "reset-seen-ledger",
+			name: "Reset pulled-stars ledger (re-allow starred articles)",
+			callback: async () => {
+				const count = Object.keys(this.settings.seenIds).length;
+				this.settings.seenIds = {};
+				await this.persistLedger();
+				new Notice(
+					`Cleared ${count} pulled-stars ledger entry(ies). Starred articles can be pulled again.`
+				);
+			},
+		});
+
+		this.addCommand({
 			id: "insert-unread",
 			name: "Insert unread articles",
 			editorCallback: (editor: Editor, view: MarkdownView) => {
@@ -313,13 +326,22 @@ export default class FreshRSSPlugin extends Plugin {
 		const client = this.getClient();
 		const limit = Math.min(this.settings.articleLimit, 1000);
 
+		// The starred stream is ordered by FreshRSS crawl time, not by when
+		// an article was starred. Newly starred older articles can therefore
+		// sit deep in the stream, past the article-limit window. Scan the
+		// whole starred stream (up to 1000) before filtering to unseen, then
+		// cap the returned list at articleLimit.
+		const scanLimit = Math.max(limit, 1000);
+
 		switch (filter) {
 			case "starred":
 				return await client.getStarred(limit);
 			case "starred-new":
 			case "starred-backlog": {
-				const starred = await client.getStarred(limit);
-				return starred.filter((a) => !(a.id in snapshot));
+				const starred = await client.getStarred(scanLimit);
+				return starred
+					.filter((a) => !(a.id in snapshot))
+					.slice(0, limit);
 			}
 			case "unread":
 				return await client.getUnread(limit);
@@ -848,7 +870,6 @@ export default class FreshRSSPlugin extends Plugin {
 			try {
 				const articles = await this.fetchArticles(variable.type, snapshot);
 				if (
-					variable.type === "starred" ||
 					variable.type === "starred-new" ||
 					variable.type === "starred-backlog"
 				) {
